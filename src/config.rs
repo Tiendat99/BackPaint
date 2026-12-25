@@ -173,6 +173,8 @@ pub struct AppConfig {
     pub overlay_show_clock: bool,
     pub overlay_show_date: bool,
     pub overlay_show_reminder: bool,
+    pub reminder_enabled: bool,
+    pub reminder_interval_minutes: u32,
 }
 
 impl Default for AppConfig {

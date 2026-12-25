@@ -523,6 +523,15 @@ impl BackPaintApp {
                 TrayAction::Prev => self.trigger_prev(cx),
                 TrayAction::Forward => self.trigger_forward(cx),
                 TrayAction::Favorite => self.trigger_favorite(cx),
+                TrayAction::ToggleDesktopIcons => {
+                    let ok = crate::os::desktop_tweaks::toggle_desktop_icons();
+                    let s = crate::i18n::Strings::get(self.config.lang());
+                    self.status_message = if ok {
+                        s.icons_toggled.to_string()
+                    } else {
+                        "Could not toggle desktop icons.".to_string()
+                    };
+                }
                 TrayAction::TogglePause => {
                     self.manual_paused = !self.manual_paused;
                     self.status_message = if self.manual_paused {
