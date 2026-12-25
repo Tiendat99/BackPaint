@@ -1,6 +1,6 @@
 [package]
 name = "backpaint"
-version = "3.0.0"
+version = "1.0.0"
 edition = "2024"
 description = "BackPaint — lightweight Rust + GPUI desktop & lock screen wallpaper manager"
 

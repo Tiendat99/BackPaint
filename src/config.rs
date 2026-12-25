@@ -7,7 +7,7 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub const APP_NAME: &str = "BackPaint";
-pub const APP_VERSION: &str = "3.0.0";
+pub const APP_VERSION: &str = "1.0.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(i32)]

@@ -69,7 +69,7 @@ try {
     Write-Host "=== BackPaint Smoke Test: $ExePath ==="
 
     $rHelp = Invoke-Exe "--help"
-    Assert-True "CLI --help outputs BackPaint v3.0.0" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "BackPaint" -and $rHelp.StdOut -match "v3\.0\.0" -and $rHelp.StdOut -match "--forward") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
+    Assert-True "CLI --help outputs BackPaint v1.0.0" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "BackPaint" -and $rHelp.StdOut -match "v1\.0\.0" -and $rHelp.StdOut -match "--forward") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
 
     $seedCfg = @{
         Source = 2
@@ -101,7 +101,7 @@ try {
     $rStatus = Invoke-Exe "--status"
     $status = $rStatus.StdOut | ConvertFrom-Json
     Assert-True "CLI --status valid JSON" ($rStatus.ExitCode -eq 0 -and $null -ne $status -and $status.wallpaperExists -eq $true) "exit=$($rStatus.ExitCode) raw=$($rStatus.StdOut)"
-    Assert-True "App name is BackPaint v3.0.0" ($status.appName -eq "BackPaint" -and $status.version -eq "3.0.0") "got $($status.appName) $($status.version)"
+    Assert-True "App name is BackPaint v1.0.0" ($status.appName -eq "BackPaint" -and $status.version -eq "1.0.0") "got $($status.appName) $($status.version)"
     Assert-True "History tracks 03_blue.bmp" ($status.currentHistory.SourceLabel -eq "Local: 03_blue.bmp") "got $($status.currentHistory.SourceLabel)"
     Assert-True "Palette extracted" ($null -ne $status.currentHistory.DominantColors -and @($status.currentHistory.DominantColors).Count -ge 1) "got $($status.currentHistory.DominantColors)"
 

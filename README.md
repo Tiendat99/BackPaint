@@ -2,6 +2,12 @@
 
 Ứng dụng quản lý hình nền nhẹ, tối giản và thân thiện cho Windows 10/11 — đổi hình nền desktop và màn hình khóa chỉ với một lần bấm.
 
+![BackPaint](assets/preview.png)
+
+## Tải về
+
+Tải bản `BackPaint.exe` mới nhất (Windows 10/11 64-bit, không cần cài đặt) tại mục [Releases](https://github.com/Tiendat99/BackPaint/releases/latest).
+
 ## Tính năng nổi bật
 
 - **Giao diện tối giản, dễ dùng**: Sáng / Tối tự động theo Windows, không gây rối bởi thông số kỹ thuật; mọi tùy chọn chuyên sâu được gom gọn trong **Cài đặt → Tùy chọn nâng cao**.
