@@ -449,10 +449,10 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
     }
 
     // 3. KDE Plasma
-    if desktop_env.contains("kde") || desktop_env.contains("plasma") {
-        if run_ok("plasma-apply-wallpaperimage", &[&path_str]) {
-            return Ok(());
-        }
+    if (desktop_env.contains("kde") || desktop_env.contains("plasma"))
+        && run_ok("plasma-apply-wallpaperimage", &[&path_str])
+    {
+        return Ok(());
     }
 
     // 4. XFCE
@@ -513,6 +513,7 @@ fn run_ok(bin: &str, args: &[&str]) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(not(target_os = "macos"))]
 fn default_primary_monitor(w: u32, h: u32) -> MonitorInfo {
     MonitorInfo {
         id: "primary".to_string(),

@@ -5,7 +5,7 @@ use crate::ui::components::{
     badge, brand_amber, brand_app_bg, brand_border, brand_card_bg, card, page_header,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};

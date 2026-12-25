@@ -1,5 +1,6 @@
 use anyhow::{Result, anyhow};
 use std::path::PathBuf;
+#[cfg(not(target_os = "linux"))]
 use std::process::Command;
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]

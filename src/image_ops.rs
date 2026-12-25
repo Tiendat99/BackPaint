@@ -23,17 +23,14 @@ pub fn decode_and_validate(bytes: &[u8], ext_hint: &str) -> Result<DynamicImage>
         return Err(anyhow!("Dữ liệu ảnh rỗng."));
     }
 
+    #[cfg(target_os = "windows")]
     let decoded = image::load_from_memory(bytes).or_else(|e| {
-        #[cfg(target_os = "windows")]
-        {
-            crate::os::wic::decode_image_via_wic(bytes)
-                .map_err(|wic_err| anyhow!("Không giải mã được ảnh ({ext_hint}): {e}; WIC: {wic_err}"))
-        }
-        #[cfg(not(target_os = "windows"))]
-        {
-            Err(anyhow!("Không giải mã được ảnh ({ext_hint}): {e}"))
-        }
+        crate::os::wic::decode_image_via_wic(bytes)
+            .map_err(|wic_err| anyhow!("Không giải mã được ảnh ({ext_hint}): {e}; WIC: {wic_err}"))
     })?;
+    #[cfg(not(target_os = "windows"))]
+    let decoded = image::load_from_memory(bytes)
+        .map_err(|e| anyhow!("Could not decode image ({ext_hint}): {e}"))?;
 
     if decoded.width() < MIN_VALID_WIDTH || decoded.height() < MIN_VALID_HEIGHT {
         return Err(anyhow!(

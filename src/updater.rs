@@ -7,6 +7,7 @@ use sha2::{Digest, Sha256};
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
+#[cfg(target_os = "windows")]
 use std::process::Command;
 
 pub const PREFERRED_ZIP_ASSET: &str = "BackPaint-win64.zip";
@@ -113,6 +114,13 @@ pub fn is_newer_version(current: &str, candidate: &str) -> bool {
 }
 
 fn pick_release_asset(assets: &[ReleaseAsset]) -> Option<(&ReleaseAsset, bool)> {
+    let preferred = crate::os::platform::platform_zip_asset();
+    if let Some(a) = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(preferred))
+    {
+        return Some((a, true));
+    }
     if let Some(a) = assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(PREFERRED_ZIP_ASSET))
@@ -125,6 +133,7 @@ fn pick_release_asset(assets: &[ReleaseAsset]) -> Option<(&ReleaseAsset, bool)> 
     }) {
         return Some((a, true));
     }
+    #[cfg(target_os = "windows")]
     if let Some(a) = assets
         .iter()
         .find(|a| a.name.eq_ignore_ascii_case(FALLBACK_EXE_ASSET))

@@ -1,3 +1,4 @@
+#[cfg(not(target_os = "macos"))]
 use crate::logger;
 use std::path::Path;
 

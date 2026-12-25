@@ -73,7 +73,6 @@ impl ReminderKind {
 /// A scheduled non-intrusive corner reminder payload.
 #[derive(Debug, Clone)]
 pub struct ReminderPopup {
-    pub kind: ReminderKind,
     pub message: &'static str,
     pub sticker_path: PathBuf,
     pub duration_secs: u64,
@@ -83,7 +82,6 @@ impl ReminderPopup {
     pub fn new(kind: ReminderKind, lang: Lang) -> Self {
         let sticker_path = ensure_sticker_files(kind);
         Self {
-            kind,
             message: kind.message(lang),
             sticker_path,
             duration_secs: 8,

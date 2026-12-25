@@ -1,10 +1,11 @@
 use anyhow::{Result, anyhow};
-use image::{DynamicImage, RgbaImage};
+use image::DynamicImage;
 
 /// Decodes image formats not natively handled by pure-Rust `image` (such as AVIF/HEIF)
 /// using Windows Imaging Component (WIC) codecs installed on the machine.
 #[cfg(target_os = "windows")]
 pub fn decode_image_via_wic(bytes: &[u8]) -> Result<DynamicImage> {
+    use image::RgbaImage;
     use windows::Win32::Graphics::Imaging::{
         CLSID_WICImagingFactory, GUID_WICPixelFormat32bppRGBA, IWICImagingFactory,
         WICDecodeMetadataCacheOnDemand, WICBitmapDitherTypeNone, WICBitmapPaletteTypeCustom,
