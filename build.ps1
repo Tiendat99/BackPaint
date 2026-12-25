@@ -1,7 +1,8 @@
 param(
     [switch]$Deploy,
     [switch]$DebugBuild,
-    [switch]$Package
+    [switch]$Package,
+    [string]$DeployDir = "E:\App"
 )
 
 $ErrorActionPreference = "Stop"
@@ -11,11 +12,13 @@ $DistDir = Join-Path $RootDir "dist"
 $OutExe = Join-Path $DistDir "BackPaint.exe"
 $OutZip = Join-Path $DistDir "BackPaint-win64.zip"
 $OutSums = Join-Path $DistDir "SHA256SUMS.txt"
-$DeployDir = "E:\App"
-$DeployExe = Join-Path $DeployDir "BackPaint.exe"
 
 if (-not $env:CARGO_TARGET_DIR) {
-    $env:CARGO_TARGET_DIR = "E:\Caches\cargo-target"
+    if (Test-Path "E:\Caches\cargo-target") {
+        $env:CARGO_TARGET_DIR = "E:\Caches\cargo-target"
+    } else {
+        $env:CARGO_TARGET_DIR = Join-Path $RootDir "target"
+    }
 }
 
 if (-not (Test-Path $DistDir)) {
@@ -76,6 +79,7 @@ if ($Package) {
 }
 
 if ($Deploy) {
+    $DeployExe = [System.IO.Path]::Combine($DeployDir, "BackPaint.exe")
     if (-not (Test-Path $DeployDir)) {
         New-Item -ItemType Directory -Path $DeployDir -Force | Out-Null
     }

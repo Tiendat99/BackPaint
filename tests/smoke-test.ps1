@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$ExePath = "E:\Anti\wallpaper-changer\dist\BackPaint.exe"
+    [string]$ExePath = (Join-Path (Split-Path -Parent $PSScriptRoot) "dist\BackPaint.exe")
 )
 
 $ErrorActionPreference = "Stop"
