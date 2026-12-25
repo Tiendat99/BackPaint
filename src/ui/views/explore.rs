@@ -1,5 +1,8 @@
-use crate::ui::app::{ExploreSource, BackPaintApp};
-use crate::ui::components::{card, page_header};
+use crate::i18n::Strings;
+use crate::ui::app::{BackPaintApp, ExploreSource};
+use crate::ui::components::{
+    brand_amber, brand_app_bg, brand_border, brand_card_bg, card, page_header,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -10,6 +13,9 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
+    let lang = app.cfg.lang();
+    let s = Strings::get(lang);
+    let dark = app.dark_mode;
     let active_src = app.explore_source;
     let loading = app.explore_loading;
     let error = app.explore_error.clone();
@@ -25,24 +31,40 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         .size_full()
         .gap_4()
         .overflow_y_scrollbar()
-        .child(page_header(
-            "Khám phá",
-            "Chọn một bức ảnh bạn thích để đặt làm hình nền",
-            cx,
-        ))
+        .child(page_header(s.nav_explore, s.explore_subtitle, cx))
         .child(
             h_flex()
                 .gap_2()
                 .flex_wrap()
                 .children(ExploreSource::all().iter().copied().map(|src| {
                     let is_active = src == active_src;
-                    let btn = Button::new(SharedString::from(format!("exsrc_{}", src.label())))
-                        .small()
-                        .label(src.label());
-                    let btn = if is_active { btn.primary() } else { btn.outline() };
-                    btn.on_click(cx.listener(move |this, _, _, cx| {
-                        this.load_explore(src, cx);
-                    }))
+                    let lbl = src.label(lang);
+                    if is_active {
+                        div()
+                            .id(SharedString::from(format!("exsrc_{src:?}")))
+                            .cursor_pointer()
+                            .px_3()
+                            .py_1()
+                            .rounded(px(7.))
+                            .bg(brand_amber())
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(rgb(0x0f172a))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_explore(src, cx);
+                            }))
+                            .child(lbl)
+                            .into_any_element()
+                    } else {
+                        Button::new(SharedString::from(format!("exsrc_{src:?}")))
+                            .small()
+                            .outline()
+                            .label(lbl)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.load_explore(src, cx);
+                            }))
+                            .into_any_element()
+                    }
                 })),
         )
         .child(
@@ -54,10 +76,10 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 })
                 .child(
                     Button::new("explore_fetch")
-                        .primary()
+                        .outline()
                         .small()
                         .icon(IconName::Search)
-                        .label(if loading { "Đang tải..." } else { "Tìm ảnh" })
+                        .label(if loading { s.loading } else { s.search })
                         .disabled(loading)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.load_explore(active_src, cx);
@@ -66,7 +88,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         )
         .when_some(error, |el, err_msg| {
             el.child(
-                card(cx).child(
+                card(dark).child(
                     div()
                         .text_sm()
                         .text_color(cx.theme().danger)
@@ -82,12 +104,12 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     .gap_3()
                     .children((0..6).map(|_| {
                         v_flex()
-                            .w(px(252.))
+                            .w(px(258.))
                             .h(px(195.))
                             .rounded(px(10.))
-                            .bg(cx.theme().muted)
+                            .bg(brand_card_bg(dark))
                             .border_1()
-                            .border_color(cx.theme().border)
+                            .border_color(brand_border(dark))
                     })),
             )
         })
@@ -100,17 +122,17 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     let thumb_path = thumbs.get(&item.id).cloned();
                     let apply_item = item.clone();
                     v_flex()
-                        .w(px(252.))
+                        .w(px(258.))
                         .rounded(px(10.))
                         .overflow_hidden()
-                        .bg(cx.theme().group_box)
+                        .bg(brand_card_bg(dark))
                         .border_1()
-                        .border_color(cx.theme().border)
+                        .border_color(brand_border(dark))
                         .child(
                             div()
                                 .w_full()
-                                .h(px(142.))
-                                .bg(cx.theme().muted)
+                                .h(px(145.))
+                                .bg(brand_app_bg(dark))
                                 .child(match thumb_path {
                                     Some(p) => img(p)
                                         .size_full()
@@ -135,9 +157,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("apply_{}", item.id)))
-                                        .primary()
+                                        .outline()
                                         .small()
-                                        .label("Đặt nền")
+                                        .label(s.apply_wallpaper)
                                         .disabled(busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {
                                             this.trigger_apply_url(apply_item.clone(), cx);

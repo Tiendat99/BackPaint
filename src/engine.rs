@@ -267,11 +267,11 @@ pub fn apply_history_index(cfg: &AppConfig, index: usize) -> ChangeResult {
 
 fn apply_fetched_bytes(cfg: &AppConfig, fetched: &FetchedImage, used_fallback: bool) -> ChangeResult {
     let target_path = logger::wallpaper_path();
-    let processed = match image_ops::process_and_save_atomic(
+    let processed = match image_ops::process_and_save_atomic_with_tweaks(
         &fetched.bytes,
         &fetched.ext_hint,
         &target_path,
-        &cfg.effects,
+        cfg,
     ) {
         Ok(p) => p,
         Err(e) => {

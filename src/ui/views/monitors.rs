@@ -1,6 +1,10 @@
 use crate::config::WallpaperSource;
+use crate::i18n::{Strings, fit_label, source_display_name};
 use crate::ui::app::BackPaintApp;
-use crate::ui::components::{badge, card, page_header, section_title};
+use crate::ui::components::{
+    badge, brand_amber, brand_amber_soft, brand_app_bg, brand_border, card, page_header,
+    section_title,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
@@ -9,43 +13,34 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-const MODES: [(&str, &str, &str); 3] = [
-    ("Same", "Một ảnh chung", "Cùng một hình nền trên tất cả màn hình"),
-    (
-        "PerMonitor",
-        "Mỗi màn hình một ảnh",
-        "Tùy chỉnh nguồn ảnh riêng cho từng màn hình",
-    ),
-    (
-        "Span",
-        "Trải dài liền mạch",
-        "Một bức ảnh rộng nối liền qua các màn hình",
-    ),
-];
-
 const FITS: [&str; 5] = ["Fill", "Fit", "Stretch", "Center", "Tile"];
 
 pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
+    let lang = app.cfg.lang();
+    let s = Strings::get(lang);
+    let dark = app.dark_mode;
     let cur_mode = app.cfg.monitor_mode.clone();
     let monitors = app.monitors.clone();
+
+    let modes: [(&str, &str, &str); 3] = [
+        ("Same", s.mode_same, s.mode_same_desc),
+        ("PerMonitor", s.mode_per_mon, s.mode_per_mon_desc),
+        ("Span", s.mode_span, s.mode_span_desc),
+    ];
 
     v_flex()
         .size_full()
         .gap_4()
         .overflow_y_scrollbar()
-        .child(page_header(
-            "Màn hình",
-            "Chọn cách hiển thị hình nền trên các màn hình của bạn",
-            cx,
-        ))
+        .child(page_header(s.nav_monitors, s.monitors_subtitle, cx))
         .child(
-            card(cx)
-                .child(section_title("Cách bố trí", cx))
+            card(dark)
+                .child(section_title(s.monitor_layout, cx))
                 .child(
                     h_flex()
                         .gap_2p5()
                         .flex_wrap()
-                        .children(MODES.into_iter().map(|(key, label, desc)| {
+                        .children(modes.into_iter().map(|(key, label, desc)| {
                             let active = cur_mode == key;
                             v_flex()
                                 .id(SharedString::from(format!("mm_{key}")))
@@ -57,19 +52,19 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .rounded(px(10.))
                                 .border_1()
                                 .border_color(if active {
-                                    cx.theme().primary
+                                    brand_amber()
                                 } else {
-                                    cx.theme().border
+                                    brand_border(dark)
                                 })
                                 .bg(if active {
-                                    cx.theme().accent
+                                    brand_amber_soft(dark)
                                 } else {
-                                    cx.theme().background
+                                    brand_app_bg(dark)
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.cfg.monitor_mode = key.to_string();
                                     let _ = this.cfg.save();
-                                    this.status_message = format!("Đã chọn chế độ: {label}.");
+                                    this.status_message = label.to_string();
                                     cx.notify();
                                 }))
                                 .child(
@@ -88,13 +83,13 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 ),
         )
         .child(
-            card(cx)
+            card(dark)
                 .child(
                     h_flex()
                         .justify_between()
                         .items_center()
                         .child(section_title(
-                            format!("Màn hình đang kết nối ({})", monitors.len()),
+                            format!("{} ({})", s.connected_monitors, monitors.len()),
                             cx,
                         ))
                         .child(
@@ -102,7 +97,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .outline()
                                 .small()
                                 .icon(IconName::Monitor)
-                                .label("Cập nhật")
+                                .label(s.refresh)
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.monitors = crate::os::desktop::list_monitors();
                                     cx.notify();
@@ -128,9 +123,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .p_3()
                         .gap_2()
                         .rounded(px(10.))
-                        .bg(cx.theme().background)
+                        .bg(brand_app_bg(dark))
                         .border_1()
-                        .border_color(cx.theme().border)
+                        .border_color(brand_border(dark))
                         .child(
                             h_flex()
                                 .justify_between()
@@ -144,10 +139,10 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                             div()
                                                 .text_sm()
                                                 .font_weight(FontWeight::SEMIBOLD)
-                                                .child(mon.label()),
+                                                .child(mon.label(s.primary_monitor)),
                                         ),
                                 )
-                                .when(mon.is_primary, |el| el.child(badge("Màn hình chính", cx))),
+                                .when(mon.is_primary, |el| el.child(badge(s.primary_monitor, dark))),
                         )
                         .when(cur_mode == "PerMonitor", |el| {
                             let mid_fit = mid.clone();
@@ -161,7 +156,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Hiển thị:"),
+                                            .child(s.display_label),
                                     )
                                     .children(FITS.into_iter().map(|fit| {
                                         let m_id = mid_fit.clone();
@@ -170,7 +165,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                             mon.index
                                         )))
                                         .small()
-                                        .label(WallpaperSource::fit_style_label(fit));
+                                        .label(fit_label(fit, lang));
                                         let btn = if cur_fit == fit {
                                             btn.primary()
                                         } else {
@@ -194,18 +189,18 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
-                                            .child("Nguồn ảnh:"),
+                                            .child(s.source_label),
                                     )
-                                    .children(WallpaperSource::all().iter().copied().map(|s| {
+                                    .children(WallpaperSource::all().iter().copied().map(|src| {
                                         let m_id = mid_src.clone();
                                         let btn = Button::new(SharedString::from(format!(
                                             "msrc_{}_{}",
                                             mon.index,
-                                            s.as_i32()
+                                            src.as_i32()
                                         )))
                                         .small()
-                                        .label(s.display_name());
-                                        let btn = if cur_src == s.as_i32() {
+                                        .label(source_display_name(src, lang));
+                                        let btn = if cur_src == src.as_i32() {
                                             btn.primary()
                                         } else {
                                             btn.outline()
@@ -213,7 +208,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         btn.on_click(cx.listener(move |this, _, _, cx| {
                                             this.cfg
                                                 .per_monitor_sources
-                                                .insert(m_id.clone(), s.as_i32());
+                                                .insert(m_id.clone(), src.as_i32());
                                             let _ = this.cfg.save();
                                             cx.notify();
                                         }))

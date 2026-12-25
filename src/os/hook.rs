@@ -36,6 +36,10 @@ pub fn run_post_change_hook(
         let mut c = Command::new("cmd.exe");
         c.args(["/C", trimmed]);
         c
+    } else if ext == "sh" {
+        let mut c = Command::new("sh");
+        c.arg(trimmed);
+        c
     } else {
         Command::new(trimmed)
     };

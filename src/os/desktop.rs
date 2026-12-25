@@ -14,9 +14,13 @@ pub struct MonitorInfo {
 }
 
 impl MonitorInfo {
-    pub fn label(&self) -> String {
-        let p = if self.is_primary { " (Chính)" } else { "" };
-        format!("Màn hình {}{} — {}×{}", self.index + 1, p, self.width, self.height)
+    pub fn label(&self, primary_word: &str) -> String {
+        let p = if self.is_primary {
+            format!(" ({primary_word})")
+        } else {
+            String::new()
+        };
+        format!("#{}{p} — {}×{}", self.index + 1, self.width, self.height)
     }
 
     pub fn rect(&self) -> (i32, i32, i32, i32) {
@@ -36,6 +40,10 @@ pub fn virtual_bounds(monitors: &[MonitorInfo]) -> (i32, i32, i32, i32) {
     (min_x, min_y, (max_x - min_x).max(1), (max_y - min_y).max(1))
 }
 
+// ---------------------------------------------------------------------------
+// Windows implementation
+// ---------------------------------------------------------------------------
+
 #[cfg(target_os = "windows")]
 pub fn primary_screen_size() -> (u32, u32) {
     use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
@@ -48,11 +56,6 @@ pub fn primary_screen_size() -> (u32, u32) {
             (1920, 1080)
         }
     }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn primary_screen_size() -> (u32, u32) {
-    (1920, 1080)
 }
 
 #[cfg(target_os = "windows")]
@@ -69,15 +72,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
             CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)
         else {
             let (w, h) = primary_screen_size();
-            return vec![MonitorInfo {
-                id: "primary".to_string(),
-                index: 0,
-                x: 0,
-                y: 0,
-                width: w as i32,
-                height: h as i32,
-                is_primary: true,
-            }];
+            return vec![default_primary_monitor(w, h)];
         };
 
         let count = dw.GetMonitorDevicePathCount().unwrap_or(0);
@@ -90,7 +85,12 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
 
             let rect = dw.GetMonitorRECT(&windows::core::HSTRING::from(&id)).ok();
             let (x, y, width, height) = match rect {
-                Some(r) => (r.left, r.top, (r.right - r.left).max(1), (r.bottom - r.top).max(1)),
+                Some(r) => (
+                    r.left,
+                    r.top,
+                    (r.right - r.left).max(1),
+                    (r.bottom - r.top).max(1),
+                ),
                 None => {
                     let (w, h) = primary_screen_size();
                     (0, 0, w as i32, h as i32)
@@ -111,41 +111,9 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
 
     if out.is_empty() {
         let (w, h) = primary_screen_size();
-        out.push(MonitorInfo {
-            id: "primary".to_string(),
-            index: 0,
-            x: 0,
-            y: 0,
-            width: w as i32,
-            height: h as i32,
-            is_primary: true,
-        });
+        out.push(default_primary_monitor(w, h));
     }
     out
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn list_monitors() -> Vec<MonitorInfo> {
-    vec![MonitorInfo {
-        id: "primary".to_string(),
-        index: 0,
-        x: 0,
-        y: 0,
-        width: 1920,
-        height: 1080,
-        is_primary: true,
-    }]
-}
-
-pub fn fit_style_registry_values(fit_style: &str) -> (&'static str, &'static str) {
-    match fit_style.trim().to_ascii_lowercase().as_str() {
-        "fit" => ("6", "0"),
-        "stretch" => ("2", "0"),
-        "tile" => ("0", "1"),
-        "center" => ("0", "0"),
-        "span" => ("22", "0"),
-        _ => ("10", "0"), // Fill
-    }
 }
 
 #[cfg(target_os = "windows")]
@@ -154,14 +122,10 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
         return Ok(());
     }
     let path_str = image_path.to_string_lossy().to_string();
-
-    // Prefer IDesktopWallpaper COM API for instant multi-monitor support
     if try_com_set_wallpaper(None, &path_str, fit_style).is_ok() {
         update_desktop_registry(&path_str, fit_style);
         return Ok(());
     }
-
-    // Fallback to SystemParametersInfo
     set_wallpaper_spi(&path_str, fit_style)
 }
 
@@ -270,18 +234,305 @@ fn set_wallpaper_spi(image_path: &str, fit_style: &str) -> Result<()> {
             Some(wide.as_ptr() as *mut _),
             SPIF_UPDATEINIFILE | SPIF_SENDWININICHANGE,
         )
-        .map_err(|e| anyhow!("SystemParametersInfoW thất bại: {e}"))?;
+        .map_err(|e| anyhow!("SystemParametersInfoW failed: {e}"))?;
         let _ = PCWSTR::null();
     }
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn set_wallpaper_all(_image_path: &Path, _fit_style: &str) -> Result<()> {
+// ---------------------------------------------------------------------------
+// macOS implementation (AppleScript / System Events)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "macos")]
+pub fn primary_screen_size() -> (u32, u32) {
+    let out = std::process::Command::new("osascript")
+        .args(["-e", "tell application \"Finder\" to get bounds of window of desktop"])
+        .output();
+    if let Ok(o) = out
+        && o.status.success()
+    {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        let nums: Vec<i32> = txt
+            .split(',')
+            .filter_map(|s| s.trim().parse().ok())
+            .collect();
+        if nums.len() == 4 && nums[2] >= 800 && nums[3] >= 600 {
+            return (nums[2] as u32, nums[3] as u32);
+        }
+    }
+    (1920, 1080)
+}
+
+#[cfg(target_os = "macos")]
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    let (w, h) = primary_screen_size();
+    let out = std::process::Command::new("osascript")
+        .args(["-e", "tell application \"System Events\" to get count of desktops"])
+        .output();
+    let count = out
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<usize>().ok())
+        .unwrap_or(1)
+        .max(1);
+    (0..count)
+        .map(|i| MonitorInfo {
+            id: format!("desktop_{}", i + 1),
+            index: i,
+            x: (i as i32) * (w as i32),
+            y: 0,
+            width: w as i32,
+            height: h as i32,
+            is_primary: i == 0,
+        })
+        .collect()
+}
+
+#[cfg(target_os = "macos")]
+pub fn set_wallpaper_all(image_path: &Path, _fit_style: &str) -> Result<()> {
+    if logger::should_skip_os() {
+        return Ok(());
+    }
+    let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let escaped = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "tell application \"System Events\" to set picture of every desktop to \"{escaped}\""
+    );
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| anyhow!("osascript failed: {e}"))?;
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!("macOS set wallpaper failed: {}", err.trim()));
+    }
     Ok(())
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn set_wallpaper_monitor(_monitor_id: &str, _image_path: &Path, _fit_style: &str) -> Result<()> {
+#[cfg(target_os = "macos")]
+pub fn set_wallpaper_monitor(monitor_id: &str, image_path: &Path, fit_style: &str) -> Result<()> {
+    if logger::should_skip_os() {
+        return Ok(());
+    }
+    let Some(idx_str) = monitor_id.strip_prefix("desktop_") else {
+        return set_wallpaper_all(image_path, fit_style);
+    };
+    let Ok(idx) = idx_str.parse::<usize>() else {
+        return set_wallpaper_all(image_path, fit_style);
+    };
+    let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let escaped = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
+    let script = format!(
+        "tell application \"System Events\" to set picture of desktop {idx} to \"{escaped}\""
+    );
+    let out = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output()
+        .map_err(|e| anyhow!("osascript failed: {e}"))?;
+    if !out.status.success() {
+        return set_wallpaper_all(image_path, fit_style);
+    }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Linux implementation (GNOME, KDE, XFCE, Hyprland/Sway, feh fallback)
+// ---------------------------------------------------------------------------
+
+#[cfg(target_os = "linux")]
+pub fn primary_screen_size() -> (u32, u32) {
+    if let Ok(out) = std::process::Command::new("xrandr")
+        .args(["--current"])
+        .output()
+        && out.status.success()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout);
+        for line in txt.lines() {
+            if line.contains(" connected") && line.contains("primary") {
+                for tok in line.split_whitespace() {
+                    if let Some((dim, _)) = tok.split_once('+')
+                        && let Some((ws, hs)) = dim.split_once('x')
+                        && let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>())
+                        && w >= 640
+                        && h >= 480
+                    {
+                        return (w, h);
+                    }
+                }
+            }
+        }
+    }
+    (1920, 1080)
+}
+
+#[cfg(target_os = "linux")]
+pub fn list_monitors() -> Vec<MonitorInfo> {
+    let mut out = Vec::new();
+    if let Ok(cmd) = std::process::Command::new("xrandr")
+        .args(["--listmonitors"])
+        .output()
+        && cmd.status.success()
+    {
+        let txt = String::from_utf8_lossy(&cmd.stdout);
+        for line in txt.lines().skip(1) {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.len() >= 4 {
+                let is_primary = parts[1].starts_with('+');
+                let id = parts.last().copied().unwrap_or("primary").to_string();
+                let geom = parts[2];
+                // Format: 1920/527x1080/296+0+0
+                if let Some((wh, xy)) = geom.split_once('+')
+                    && let Some((w_raw, h_raw)) = wh.split_once('x')
+                {
+                    let w: i32 = w_raw.split('/').next().unwrap_or("1920").parse().unwrap_or(1920);
+                    let h: i32 = h_raw.split('/').next().unwrap_or("1080").parse().unwrap_or(1080);
+                    let mut xyp = xy.split('+');
+                    let x: i32 = xyp.next().unwrap_or("0").parse().unwrap_or(0);
+                    let y: i32 = xyp.next().unwrap_or("0").parse().unwrap_or(0);
+                    out.push(MonitorInfo {
+                        id,
+                        index: out.len(),
+                        x,
+                        y,
+                        width: w.max(1),
+                        height: h.max(1),
+                        is_primary,
+                    });
+                }
+            }
+        }
+    }
+    if out.is_empty() {
+        let (w, h) = primary_screen_size();
+        out.push(default_primary_monitor(w, h));
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
+    if logger::should_skip_os() {
+        return Ok(());
+    }
+    let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let path_str = abs.to_string_lossy().to_string();
+    let uri = format!("file://{path_str}");
+    let desktop_env = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+
+    let gnome_opt = match fit_style.trim().to_ascii_lowercase().as_str() {
+        "fit" => "scaled",
+        "stretch" => "stretched",
+        "tile" => "wallpaper",
+        "center" => "centered",
+        "span" => "spanned",
+        _ => "zoom",
+    };
+
+    // 1. GNOME / Ubuntu / Pop!_OS / Cinnamon / Budgie
+    if desktop_env.contains("gnome") || desktop_env.contains("unity") || desktop_env.contains("budgie") {
+        let ok1 = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]);
+        let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
+        let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-options", gnome_opt]);
+        if ok1 {
+            return Ok(());
+        }
+    }
+
+    // 2. Cinnamon
+    if desktop_env.contains("cinnamon")
+        && run_ok("gsettings", &["set", "org.cinnamon.desktop.background", "picture-uri", &uri])
+    {
+        return Ok(());
+    }
+
+    // 3. KDE Plasma
+    if desktop_env.contains("kde") || desktop_env.contains("plasma") {
+        if run_ok("plasma-apply-wallpaperimage", &[&path_str]) {
+            return Ok(());
+        }
+    }
+
+    // 4. XFCE
+    if desktop_env.contains("xfce") {
+        let _ = run_ok(
+            "xfconf-query",
+            &[
+                "-c",
+                "xfce4-desktop",
+                "-p",
+                "/backdrop/screen0/monitor0/workspace0/last-image",
+                "-s",
+                &path_str,
+            ],
+        );
+        return Ok(());
+    }
+
+    // 5. Wayland compositors (swww / hyprctl)
+    if run_ok("swww", &["img", &path_str]) {
+        return Ok(());
+    }
+
+    // 6. Generic X11 fallback (feh)
+    let feh_flag = match fit_style.trim().to_ascii_lowercase().as_str() {
+        "fit" => "--bg-max",
+        "stretch" => "--bg-scale",
+        "tile" => "--bg-tile",
+        "center" => "--bg-center",
+        _ => "--bg-fill",
+    };
+    if run_ok("feh", &[feh_flag, &path_str]) {
+        return Ok(());
+    }
+
+    // 7. Last resort: try gsettings even when XDG_CURRENT_DESKTOP is unset
+    if run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]) {
+        let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
+        return Ok(());
+    }
+
+    Err(anyhow!(
+        "No supported desktop wallpaper backend found (tried gsettings, plasma-apply-wallpaperimage, xfconf-query, swww, feh)."
+    ))
+}
+
+#[cfg(target_os = "linux")]
+pub fn set_wallpaper_monitor(_monitor_id: &str, image_path: &Path, fit_style: &str) -> Result<()> {
+    set_wallpaper_all(image_path, fit_style)
+}
+
+#[cfg(target_os = "linux")]
+fn run_ok(bin: &str, args: &[&str]) -> bool {
+    std::process::Command::new(bin)
+        .args(args)
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn default_primary_monitor(w: u32, h: u32) -> MonitorInfo {
+    MonitorInfo {
+        id: "primary".to_string(),
+        index: 0,
+        x: 0,
+        y: 0,
+        width: w as i32,
+        height: h as i32,
+        is_primary: true,
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn fit_style_registry_values(fit_style: &str) -> (&'static str, &'static str) {
+    match fit_style.trim().to_ascii_lowercase().as_str() {
+        "fit" => ("6", "0"),
+        "stretch" => ("2", "0"),
+        "tile" => ("0", "1"),
+        "center" => ("0", "0"),
+        "span" => ("22", "0"),
+        _ => ("10", "0"),
+    }
 }

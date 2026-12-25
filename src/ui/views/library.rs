@@ -1,15 +1,20 @@
 use crate::history;
-use crate::ui::app::{LibraryTab, BackPaintApp, friendly_source_label};
-use crate::ui::components::{badge, card, page_header};
+use crate::i18n::Strings;
+use crate::ui::app::{BackPaintApp, LibraryTab, friendly_source_label};
+use crate::ui::components::{
+    badge, brand_amber, brand_app_bg, brand_border, brand_card_bg, card, page_header,
+};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
+    let lang = app.cfg.lang();
+    let s = Strings::get(lang);
+    let dark = app.dark_mode;
     let tab = app.library_tab;
     let busy = app.busy;
     let hist_items = app.history_items.clone();
@@ -20,11 +25,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         .size_full()
         .gap_4()
         .overflow_y_scrollbar()
-        .child(page_header(
-            "Bộ sưu tập",
-            "Những hình nền bạn đã dùng gần đây và mục yêu thích",
-            cx,
-        ))
+        .child(page_header(s.nav_library, s.library_subtitle, cx))
         .child(
             h_flex()
                 .justify_between()
@@ -33,28 +34,26 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     h_flex()
                         .gap_2()
                         .child(
-                            Button::new("lib_tab_hist")
-                                .small()
-                                .label(format!("Đã dùng ({})", hist_items.len()))
-                                .icon(IconName::Images)
-                                .when(tab == LibraryTab::History, |b| b.primary())
-                                .when(tab != LibraryTab::History, |b| b.outline())
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            tab_chip(
+                                "lib_tab_hist",
+                                format!("{} ({})", s.tab_history, hist_items.len()),
+                                tab == LibraryTab::History,
+                                cx.listener(|this, _, _, cx| {
                                     this.library_tab = LibraryTab::History;
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         )
                         .child(
-                            Button::new("lib_tab_fav")
-                                .small()
-                                .label(format!("Yêu thích ({})", fav_files.len()))
-                                .icon(IconName::Star)
-                                .when(tab == LibraryTab::Favorites, |b| b.primary())
-                                .when(tab != LibraryTab::Favorites, |b| b.outline())
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            tab_chip(
+                                "lib_tab_fav",
+                                format!("{} ({})", s.tab_favorites, fav_files.len()),
+                                tab == LibraryTab::Favorites,
+                                cx.listener(|this, _, _, cx| {
                                     this.library_tab = LibraryTab::Favorites;
                                     cx.notify();
-                                })),
+                                }),
+                            ),
                         ),
                 )
                 .child(
@@ -62,7 +61,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .outline()
                         .small()
                         .icon(IconName::FolderOpen)
-                        .label("Mở thư mục")
+                        .label(s.open_folder)
                         .on_click(cx.listener(|this, _, _, _| {
                             this.open_favorites_dir();
                         })),
@@ -71,12 +70,12 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         .child(match tab {
             LibraryTab::History => {
                 if hist_items.is_empty() {
-                    card(cx)
+                    card(dark)
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Chưa có hình nền nào trong mục Đã dùng."),
+                                .child(s.empty_history),
                         )
                         .into_any_element()
                 } else {
@@ -87,23 +86,23 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .children(hist_items.into_iter().enumerate().rev().map(|(idx, entry)| {
                             let img_path = history::entry_image_path(&entry);
                             let is_cur = idx as i32 == hist_cur;
-                            let display_title = friendly_source_label(&entry.source_label);
+                            let display_title = friendly_source_label(&entry.source_label, lang);
                             v_flex()
-                                .w(px(252.))
+                                .w(px(258.))
                                 .rounded(px(10.))
                                 .overflow_hidden()
-                                .bg(cx.theme().group_box)
+                                .bg(brand_card_bg(dark))
                                 .border_1()
                                 .border_color(if is_cur {
-                                    cx.theme().primary
+                                    brand_amber()
                                 } else {
-                                    cx.theme().border
+                                    brand_border(dark)
                                 })
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(142.))
-                                        .bg(cx.theme().muted)
+                                        .h(px(145.))
+                                        .bg(brand_app_bg(dark))
                                         .child(if img_path.exists() {
                                             img(img_path)
                                                 .size_full()
@@ -129,7 +128,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                 .justify_between()
                                                 .items_center()
                                                 .child(if is_cur {
-                                                    badge("Đang dùng", cx).into_any_element()
+                                                    badge(s.in_use, dark).into_any_element()
                                                 } else {
                                                     div().into_any_element()
                                                 })
@@ -142,7 +141,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                             ))
                                                             .small()
                                                             .outline()
-                                                            .label("Đặt lại")
+                                                            .label(s.reapply)
                                                             .disabled(busy)
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
@@ -159,7 +158,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                             .small()
                                                             .outline()
                                                             .icon(IconName::Trash)
-                                                            .tooltip("Xóa")
+                                                            .tooltip(s.delete)
                                                             .on_click(cx.listener(
                                                                 move |this, _, _, cx| {
                                                                     history::delete_index(idx);
@@ -177,12 +176,12 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
             }
             LibraryTab::Favorites => {
                 if fav_files.is_empty() {
-                    card(cx)
+                    card(dark)
                         .child(
                             div()
                                 .text_sm()
                                 .text_color(cx.theme().muted_foreground)
-                                .child("Chưa có ảnh yêu thích nào. Bấm \"Yêu thích\" ở Trang chủ để lưu."),
+                                .child(s.empty_favorites),
                         )
                         .into_any_element()
                 } else {
@@ -193,24 +192,24 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .children(fav_files.into_iter().enumerate().map(|(i, path)| {
                             let file_stem = path
                                 .file_stem()
-                                .and_then(|s| s.to_str())
-                                .unwrap_or("Hình nền")
+                                .and_then(|st| st.to_str())
+                                .unwrap_or("Wallpaper")
                                 .replace('_', " ");
                             let apply_path = path.clone();
                             let del_path = path.clone();
                             let label_for_apply = file_stem.clone();
                             v_flex()
-                                .w(px(252.))
+                                .w(px(258.))
                                 .rounded(px(10.))
                                 .overflow_hidden()
-                                .bg(cx.theme().group_box)
+                                .bg(brand_card_bg(dark))
                                 .border_1()
-                                .border_color(cx.theme().border)
+                                .border_color(brand_border(dark))
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(142.))
-                                        .bg(cx.theme().muted)
+                                        .h(px(145.))
+                                        .bg(brand_app_bg(dark))
                                         .child(img(path).size_full().object_fit(ObjectFit::Cover)),
                                 )
                                 .child(
@@ -234,8 +233,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                         "fav_apply_{i}"
                                                     )))
                                                     .small()
-                                                    .primary()
-                                                    .label("Đặt nền")
+                                                    .outline()
+                                                    .label(s.apply_wallpaper)
                                                     .disabled(busy)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
@@ -254,7 +253,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                     .small()
                                                     .outline()
                                                     .icon(IconName::Trash)
-                                                    .tooltip("Xóa")
+                                                    .tooltip(s.delete)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
                                                             let _ = std::fs::remove_file(&del_path);
@@ -270,4 +269,34 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 }
             }
         })
+}
+
+fn tab_chip(
+    id: &'static str,
+    label: String,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> AnyElement {
+    if active {
+        div()
+            .id(id)
+            .cursor_pointer()
+            .px_3()
+            .py_1p5()
+            .rounded(px(8.))
+            .bg(brand_amber())
+            .text_xs()
+            .font_weight(FontWeight::BOLD)
+            .text_color(rgb(0x0f172a))
+            .on_click(on_click)
+            .child(label)
+            .into_any_element()
+    } else {
+        Button::new(id)
+            .small()
+            .outline()
+            .label(label)
+            .on_click(on_click)
+            .into_any_element()
+    }
 }

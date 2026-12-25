@@ -308,7 +308,10 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<()> {
         let is_exe = safe_path
             .file_name()
             .and_then(|n| n.to_str())
-            .map(|n| n.eq_ignore_ascii_case(FALLBACK_EXE_ASSET))
+            .map(|n| {
+                n.eq_ignore_ascii_case(FALLBACK_EXE_ASSET)
+                    || n.eq_ignore_ascii_case("BackPaint")
+            })
             .unwrap_or(false);
         if is_exe {
             matched_idx = Some(i);
@@ -317,48 +320,54 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<()> {
     }
 
     let idx = matched_idx
-        .ok_or_else(|| anyhow!("Không tìm thấy {FALLBACK_EXE_ASSET} bên trong tệp zip cập nhật"))?;
+        .ok_or_else(|| anyhow!("Could not find BackPaint binary inside update archive"))?;
     let mut entry = archive.by_index(idx)?;
     if let Some(parent) = dest_exe.parent() {
         fs::create_dir_all(parent)?;
     }
-    let mut out = File::create(dest_exe).context("Không tạo được tệp cập nhật tạm")?;
-    io::copy(&mut entry, &mut out).context("Lỗi giải nén tệp cập nhật")?;
+    let mut out = File::create(dest_exe).context("Failed to create staged update binary")?;
+    io::copy(&mut entry, &mut out).context("Failed to extract update binary")?;
     out.sync_all().ok();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(dest_exe, fs::Permissions::from_mode(0o755));
+    }
     Ok(())
 }
 
 pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBuf> {
     if !info.download_url.starts_with("https://") {
-        return Err(anyhow!("URL tải cập nhật không hợp lệ (yêu cầu HTTPS)."));
+        return Err(anyhow!("Invalid update URL (HTTPS required)."));
     }
 
-    // Ensure the directory holding the current executable is writable before downloading.
     let target_dir = target_exe
         .parent()
-        .ok_or_else(|| anyhow!("Không xác định được thư mục chứa ứng dụng."))?;
-    let probe_path = target_dir.join(format!(".backpaint_write_test_{}", uuid::Uuid::new_v4().simple()));
+        .ok_or_else(|| anyhow!("Could not determine application directory."))?;
+    let probe_path = target_dir.join(format!(
+        ".backpaint_write_test_{}",
+        uuid::Uuid::new_v4().simple()
+    ));
     match File::create(&probe_path) {
         Ok(_) => {
             let _ = fs::remove_file(&probe_path);
         }
         Err(e) => {
             return Err(anyhow!(
-                "Không có quyền ghi vào thư mục {}. Hãy di chuyển BackPaint sang thư mục khác hoặc cập nhật thủ công: {e}",
+                "No write permission in {}: {e}",
                 target_dir.display()
             ));
         }
     }
 
     logger::info(&format!(
-        "Bắt đầu tải bản cập nhật v{} ({})...",
+        "Downloading update v{} ({})...",
         info.version, info.asset_name
     ));
 
     let bytes = sources::download_bytes_with_retry(&info.download_url, 120, 1)
-        .context("Không thể tải gói cập nhật từ GitHub")?;
+        .context("Failed to download update archive from GitHub")?;
 
-    // Verify integrity via GitHub digest or SHA256SUMS.txt when available.
     let expected = info.expected_sha256.clone().or_else(|| {
         let sums_url = info.checksums_url.as_deref()?;
         if !sums_url.starts_with("https://") {
@@ -371,17 +380,23 @@ pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBu
 
     if let Some(hash) = expected.as_deref() {
         verify_sha256(&bytes, hash)?;
-        logger::info(&format!("Đã xác thực SHA-256 cho {}", info.asset_name));
+        logger::info(&format!("Verified SHA-256 for {}", info.asset_name));
     } else {
         logger::warn(&format!(
-            "Không tìm thấy SHA-256 cho {} — bỏ qua bước đối chiếu checksum.",
+            "No SHA-256 checksum found for {} — skipping verification.",
             info.asset_name
         ));
     }
 
-    let tmp_dir = std::env::temp_dir().join(format!("backpaint_upd_{}", uuid::Uuid::new_v4().simple()));
+    let tmp_dir =
+        std::env::temp_dir().join(format!("backpaint_upd_{}", uuid::Uuid::new_v4().simple()));
     fs::create_dir_all(&tmp_dir)?;
-    let staged_exe = target_dir.join("BackPaint.exe.new");
+    let staged_name = if cfg!(target_os = "windows") {
+        "BackPaint.exe.new"
+    } else {
+        "BackPaint.new"
+    };
+    let staged_exe = target_dir.join(staged_name);
 
     let stage_res = (|| -> Result<()> {
         if info.is_zip {
@@ -391,13 +406,22 @@ pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBu
         } else {
             fs::write(&staged_exe, &bytes)?;
         }
-        // Basic PE magic check ("MZ") on Windows executables.
-        let mut head = [0u8; 2];
-        let mut f = File::open(&staged_exe)?;
-        f.read_exact(&mut head)
-            .context("Tệp cập nhật quá nhỏ hoặc bị hỏng")?;
-        if &head != b"MZ" {
-            return Err(anyhow!("Tệp tải về không phải tệp thực thi Windows hợp lệ."));
+        #[cfg(target_os = "windows")]
+        {
+            let mut head = [0u8; 2];
+            let mut f = File::open(&staged_exe)?;
+            f.read_exact(&mut head)
+                .context("Update binary too small or corrupted")?;
+            if &head != b"MZ" {
+                return Err(anyhow!("Downloaded file is not a valid Windows executable."));
+            }
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut head = [0u8; 4];
+            let mut f = File::open(&staged_exe)?;
+            f.read_exact(&mut head)
+                .context("Update binary too small or corrupted")?;
         }
         Ok(())
     })();
@@ -475,7 +499,7 @@ pub fn cleanup_old_binary() {
     let Ok(cur) = std::env::current_exe() else {
         return;
     };
-    for suffix in ["BackPaint.exe.old", "BackPaint.exe.new"] {
+    for suffix in ["BackPaint.exe.old", "BackPaint.exe.new", "BackPaint.old", "BackPaint.new"] {
         let p = cur.with_file_name(suffix);
         if p.exists() {
             let _ = fs::remove_file(&p);

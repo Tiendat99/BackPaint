@@ -223,20 +223,23 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
         },
         "--help" | "-h" | "/?" => {
             let help = format!(
-                "{APP_NAME} v{APP_VERSION}\r\n\
+                "{APP_NAME} (Back Pain't) v{APP_VERSION}\r\n\
                  \r\n\
-                 (không tham số)      : Mở ứng dụng {APP_NAME}\r\n\
-                 --next / --silent    : Đổi hình nền ngầm\r\n\
-                 --next --force       : Đổi hình nền ngay (bỏ qua tạm dừng)\r\n\
-                 --prev               : Quay lại ảnh trước\r\n\
-                 --forward            : Tiến tới ảnh tiếp theo\r\n\
-                 --apply <file>       : Đặt một ảnh bất kỳ làm hình nền\r\n\
-                 --status             : Xuất trạng thái hiện tại (JSON)\r\n\
-                 --check-update       : Kiểm tra phiên bản mới từ GitHub (JSON)\r\n\
-                 --update             : Tự động tải và cập nhật bản mới nhất\r\n\
-                 --cleanup-legacy     : Dọn dẹp menu chuột phải và tác vụ lịch cũ (JSON)\r\n\
-                 --install-menu       : Thêm vào menu chuột phải màn hình nền\r\n\
-                 --remove-menu        : Gỡ khỏi menu chuột phải màn hình nền"
+                 (no args)            : Open Back Pain't UI\r\n\
+                 --next / --silent    : Change wallpaper (respects smart pause)\r\n\
+                 --next --force       : Change wallpaper immediately\r\n\
+                 --prev               : Previous wallpaper in history\r\n\
+                 --forward            : Next wallpaper in history\r\n\
+                 --favorite           : Save current wallpaper to Favorites\r\n\
+                 --toggle-icons       : Toggle desktop icons visibility\r\n\
+                 --remind             : Trigger a non-intrusive Back Pain't reminder\r\n\
+                 --apply <file>       : Apply a local image file\r\n\
+                 --status             : Print status JSON\r\n\
+                 --check-update       : Check GitHub Releases (JSON)\r\n\
+                 --update             : Self-update from GitHub Releases\r\n\
+                 --cleanup-legacy     : Remove legacy menus & tasks (JSON)\r\n\
+                 --install-menu       : Install desktop right-click submenu\r\n\
+                 --remove-menu        : Remove desktop right-click submenu"
             );
             write_stdout_line(&help);
             Some(0)

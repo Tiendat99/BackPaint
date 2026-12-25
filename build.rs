@@ -3,10 +3,10 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app.ico");
-        res.set("ProductName", "BackPaint");
+        res.set("ProductName", "Back Pain't");
         res.set(
             "FileDescription",
-            "BackPaint — Desktop & Lock Screen Wallpaper Manager",
+            "Back Pain't — Desktop & Lock Screen Wallpaper Manager",
         );
         res.set("InternalName", "BackPaint");
         res.set("OriginalFilename", "BackPaint.exe");

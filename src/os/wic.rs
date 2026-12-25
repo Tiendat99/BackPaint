@@ -52,6 +52,7 @@ pub fn decode_image_via_wic(bytes: &[u8]) -> Result<DynamicImage> {
 }
 
 #[cfg(not(target_os = "windows"))]
+#[allow(dead_code)]
 pub fn decode_image_via_wic(_bytes: &[u8]) -> Result<DynamicImage> {
-    Err(anyhow!("WIC chỉ khả dụng trên Windows"))
+    Err(anyhow!("WIC is only available on Windows"))
 }

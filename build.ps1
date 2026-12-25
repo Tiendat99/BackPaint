@@ -69,8 +69,7 @@ if ($Package) {
     Remove-Item -Path $StageDir -Recurse -Force
 
     $ZipHash = (Get-FileHash -Path $OutZip -Algorithm SHA256).Hash.ToLowerInvariant()
-    $ExeHash = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
-    $SumsContent = "$ZipHash  BackPaint-win64.zip`r`n$ExeHash  BackPaint.exe`r`n"
+    $SumsContent = "$ZipHash  BackPaint-win64.zip`r`n"
     [System.IO.File]::WriteAllText($OutSums, $SumsContent, (New-Object System.Text.UTF8Encoding($false)))
 
     $ZipInfo = Get-Item $OutZip

@@ -20,14 +20,14 @@ pub fn check_smart_pause(cfg: &AppConfig) -> PauseStatus {
     {
         return PauseStatus {
             paused: true,
-            reason: Some(format!("Tạm dừng vì pin yếu ({pct}% ≤ {}%).", cfg.low_battery_percent)),
+            reason: Some(format!("Low battery ({pct}% ≤ {}%)", cfg.low_battery_percent)),
         };
     }
 
     if cfg.pause_on_fullscreen && is_fullscreen_active() {
         return PauseStatus {
             paused: true,
-            reason: Some("Tạm dừng vì đang chạy ứng dụng/game toàn màn hình.".to_string()),
+            reason: Some("Paused for fullscreen app / game.".to_string()),
         };
     }
 
@@ -43,21 +43,61 @@ pub fn low_battery_percent_if_discharging(threshold: u8) -> Option<u8> {
 
     unsafe {
         let mut status = SYSTEM_POWER_STATUS::default();
-        if GetSystemPowerStatus(&mut status).is_ok() {
-            // ACLineStatus == 0 means offline (on battery); 255 means no battery/unknown.
-            if status.ACLineStatus == 0
-                && status.BatteryLifePercent <= 100
-                && status.BatteryLifePercent <= threshold
-            {
-                return Some(status.BatteryLifePercent);
-            }
+        if GetSystemPowerStatus(&mut status).is_ok()
+            && status.ACLineStatus == 0
+            && status.BatteryLifePercent <= 100
+            && status.BatteryLifePercent <= threshold
+        {
+            return Some(status.BatteryLifePercent);
         }
     }
     None
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn low_battery_percent_if_discharging(_threshold: u8) -> Option<u8> {
+#[cfg(target_os = "macos")]
+pub fn low_battery_percent_if_discharging(threshold: u8) -> Option<u8> {
+    let out = std::process::Command::new("pmset")
+        .args(["-g", "batt"])
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let txt = String::from_utf8_lossy(&out.stdout);
+    if !txt.contains("Battery Power") && !txt.contains("discharging") {
+        return None;
+    }
+    for tok in txt.split_whitespace() {
+        if let Some(pct_str) = tok.strip_suffix("%;").or_else(|| tok.strip_suffix('%'))
+            && let Ok(pct) = pct_str.parse::<u8>()
+            && pct <= threshold
+        {
+            return Some(pct);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+pub fn low_battery_percent_if_discharging(threshold: u8) -> Option<u8> {
+    let entries = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if !name.starts_with("BAT") {
+            continue;
+        }
+        let status = std::fs::read_to_string(p.join("status")).unwrap_or_default();
+        if !status.trim().eq_ignore_ascii_case("discharging") {
+            continue;
+        }
+        if let Ok(cap) = std::fs::read_to_string(p.join("capacity"))
+            && let Ok(pct) = cap.trim().parse::<u8>()
+            && pct <= threshold
+        {
+            return Some(pct);
+        }
+    }
     None
 }
 
@@ -78,7 +118,46 @@ pub fn is_fullscreen_active() -> bool {
     false
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub fn is_fullscreen_active() -> bool {
-    false
+    // Query macOS frontmost window fullscreen attribute via System Events (safe no-op if denied).
+    let out = std::process::Command::new("osascript")
+        .args([
+            "-e",
+            "try\ntell application \"System Events\" to get value of attribute \"AXFullScreen\" of front window of first application process whose frontmost is true\non error\nreturn false\nend try",
+        ])
+        .output();
+    out.ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().eq_ignore_ascii_case("true"))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_fullscreen_active() -> bool {
+    // Check _NET_WM_STATE_FULLSCREEN on the active X11 window via xprop when available.
+    let Ok(win_out) = std::process::Command::new("xprop")
+        .args(["-root", "_NET_ACTIVE_WINDOW"])
+        .output()
+    else {
+        return false;
+    };
+    if !win_out.status.success() {
+        return false;
+    }
+    let txt = String::from_utf8_lossy(&win_out.stdout);
+    let Some(win_id) = txt.split_whitespace().last() else {
+        return false;
+    };
+    if !win_id.starts_with("0x") || win_id == "0x0" {
+        return false;
+    }
+    let Ok(state_out) = std::process::Command::new("xprop")
+        .args(["-id", win_id, "_NET_WM_STATE"])
+        .output()
+    else {
+        return false;
+    };
+    state_out.status.success()
+        && String::from_utf8_lossy(&state_out.stdout).contains("_NET_WM_STATE_FULLSCREEN")
 }

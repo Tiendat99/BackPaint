@@ -1,17 +1,23 @@
 use crate::config::{AppConfig, WallpaperSource};
 use crate::engine::{self, ChangeResult};
 use crate::history::{self, HistoryEntry};
+use crate::i18n::{Lang, Strings, source_display_name};
 use crate::logger;
 use crate::os::hotkey::{HotkeyAction, HotkeyController};
+use crate::os::reminder_overlay::{self, ReminderKind, ReminderPopup};
 use crate::os::tray::{TrayAction, TrayController};
-use crate::os::{desktop, guards, integration, theme as os_theme};
+use crate::os::{desktop, desktop_tweaks, guards, integration, platform, theme as os_theme};
 use crate::sources::{self, BrowseItem};
+use crate::ui::components::{
+    brand_amber, brand_app_bg, brand_border, brand_card_bg,
+};
 use crate::ui::{apply_theme_mode, sidebar, views};
 use crate::updater::{self, UpdateCheckResult, UpdateInfo};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -38,11 +44,11 @@ pub enum ExploreSource {
 }
 
 impl ExploreSource {
-    pub fn label(self) -> &'static str {
+    pub fn label(self, lang: Lang) -> &'static str {
         match self {
-            Self::BingDaily => "Bing hôm nay",
+            Self::BingDaily => source_display_name(WallpaperSource::BingDaily, lang),
             Self::Wallhaven => "Wallhaven",
-            Self::NasaApod => "Vũ trụ (NASA)",
+            Self::NasaApod => source_display_name(WallpaperSource::NasaApod, lang),
             Self::Wikimedia => "Wikimedia",
             Self::Unsplash => "Unsplash",
         }
@@ -83,7 +89,6 @@ pub struct IntegrationSnapshot {
     pub legacy_items_summary: Vec<String>,
     pub task_exists: bool,
     pub task_matches: bool,
-    pub task_disallow_battery: bool,
 }
 
 impl IntegrationSnapshot {
@@ -94,13 +99,13 @@ impl IntegrationSnapshot {
         let legacy_tasks = integration::find_legacy_tasks();
         let mut legacy_items_summary = Vec::new();
         for k in &legacy_hkcu {
-            legacy_items_summary.push(format!("Menu cũ: {k}"));
+            legacy_items_summary.push(format!("menu: {k}"));
         }
         for k in &legacy_hklm {
-            legacy_items_summary.push(format!("Menu cũ (Admin): {k}"));
+            legacy_items_summary.push(format!("menu (admin): {k}"));
         }
         for t in &legacy_tasks {
-            legacy_items_summary.push(format!("Tác vụ lịch cũ: \\{t}"));
+            legacy_items_summary.push(format!("task: \\{t}"));
         }
         Self {
             menu_exists: !integration::get_menu_command_hkcu().is_empty(),
@@ -111,7 +116,6 @@ impl IntegrationSnapshot {
             legacy_items_summary,
             task_exists: task.exists,
             task_matches: integration::is_task_pointing_to_self(&task),
-            task_disallow_battery: task.disallow_on_batteries,
         }
     }
 }
@@ -124,50 +128,44 @@ pub fn friendly_error(raw: &str) -> String {
         || lower.contains("connect")
         || lower.contains("network")
     {
-        return "Không thể kết nối mạng. Vui lòng kiểm tra Internet và thử lại.".to_string();
+        return "Network error. Please check your internet connection.".to_string();
     }
-    if lower.contains("khóa truy cập") || lower.contains("cần khóa truy cập riêng") {
-        return "Nguồn Unsplash cần khóa truy cập riêng trong Cài đặt → Tùy chọn nâng cao."
-            .to_string();
+    if lower.contains("unsplash") && (lower.contains("key") || lower.contains("khóa")) {
+        return "Unsplash requires an API key in Settings → Advanced.".to_string();
     }
-    if lower.contains("thư mục ảnh không tồn tại") {
-        return "Thư mục ảnh đã chọn không tồn tại. Hãy chọn lại trong Cài đặt.".to_string();
+    if lower.contains("thư mục ảnh không tồn tại") || lower.contains("not found") {
+        return "Selected local folder does not exist. Please pick it again in Settings.".to_string();
     }
     if lower.contains("không tìm thấy ảnh hợp lệ") {
-        return "Không tìm thấy ảnh phù hợp trong thư mục đã chọn.".to_string();
+        return "No supported images found in the selected folder.".to_string();
     }
     if lower.contains("quá nhỏ") {
-        return "Ảnh có kích thước quá nhỏ, không phù hợp làm hình nền.".to_string();
-    }
-    if lower.contains("dns")
-        || lower.contains("timed out")
-        || lower.contains("timeout")
-        || lower.contains("connect")
-        || lower.contains("network")
-    {
-        return "Không thể kết nối mạng. Vui lòng kiểm tra Internet và thử lại.".to_string();
+        return "Image resolution is too small for wallpaper use.".to_string();
     }
     if lower.contains("429") || lower.contains("rate limit") {
-        return "Nguồn ảnh đang bận. Vui lòng đợi một lát rồi thử lại.".to_string();
+        return "Source is rate-limited. Please wait a moment and try again.".to_string();
     }
     if lower.contains("401") || lower.contains("403") {
-        return "Khóa truy cập không hợp lệ hoặc không đủ quyền.".to_string();
+        return "Invalid API key or insufficient permissions.".to_string();
     }
-    "Chưa thể tải hình nền. Vui lòng thử lại sau.".to_string()
+    raw.to_string()
 }
 
-pub fn friendly_source_label(raw: &str) -> String {
+pub fn friendly_source_label(raw: &str, lang: Lang) -> String {
     if raw.trim().is_empty() {
-        return "Chưa có hình nền".to_string();
+        return Strings::get(lang).home_empty_title.to_string();
     }
-    raw.replace("Local fallback: ", "Ảnh trên máy: ")
-        .replace("Local: ", "Ảnh của tôi: ")
-        .replace("Favorite: ", "Yêu thích: ")
-        .replace("Bing Daily 4K", "Bing hôm nay")
-        .replace("NASA APOD", "Vũ trụ (NASA)")
+    let s_local = source_display_name(WallpaperSource::LocalFolder, lang);
+    let s_picsum = source_display_name(WallpaperSource::Picsum, lang);
+    let s_bing = source_display_name(WallpaperSource::BingDaily, lang);
+    let s_nasa = source_display_name(WallpaperSource::NasaApod, lang);
+    raw.replace("Local fallback:", s_local)
+        .replace("Local:", s_local)
+        .replace("Bing Daily 4K", s_bing)
+        .replace("NASA APOD", s_nasa)
         .replace("Wikimedia Commons", "Wikimedia")
-        .replace("Picsum Photos", "Ngẫu nhiên")
-        .replace("Picsum", "Ngẫu nhiên")
+        .replace("Picsum Photos", s_picsum)
+        .replace("Picsum", s_picsum)
 }
 
 pub struct BackPaintApp {
@@ -178,6 +176,9 @@ pub struct BackPaintApp {
     pub manual_paused: bool,
     pub status_message: String,
     pub status_is_error: bool,
+
+    // Active non-intrusive reminder sticker popup inside app
+    pub active_reminder: Option<(ReminderPopup, Instant)>,
 
     // Preview & library state
     pub current_entry: Option<HistoryEntry>,
@@ -224,50 +225,51 @@ pub struct BackPaintApp {
     pub available_update: Option<UpdateInfo>,
     pub update_status: Option<String>,
 
-    // Background communication & subscriptions
+    // Focus & background communication
+    focus_handle: FocusHandle,
     tx: Sender<WorkerEvent>,
     rx: Receiver<WorkerEvent>,
     tray: Option<TrayController>,
     hotkeys: Option<HotkeyController>,
     last_auto_rotate: Instant,
+    last_reminder: Instant,
     _subscriptions: Vec<Subscription>,
 }
 
 impl BackPaintApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = AppConfig::load();
+        let lang = cfg.lang();
+        let s = Strings::get(lang);
         let dark_mode = !os_theme::is_windows_light_theme();
         apply_theme_mode(dark_mode, cx);
 
         let (tx, rx) = mpsc::channel();
+        let focus_handle = cx.focus_handle();
 
-        let make_input = |val: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
-            let v = val.to_string();
-            let p = placeholder.to_string();
-            cx.new(|cx| {
-                let mut state = InputState::new(window, cx).placeholder(p);
-                state.set_value(v, window, cx);
-                state
-            })
-        };
+        let make_input =
+            |val: &str, placeholder: &str, window: &mut Window, cx: &mut Context<Self>| {
+                let v = val.to_string();
+                let p = placeholder.to_string();
+                cx.new(|cx| {
+                    let mut state = InputState::new(window, cx).placeholder(p);
+                    state.set_value(v, window, cx);
+                    state
+                })
+            };
 
         let explore_query_input =
-            make_input("landscape", "Tìm ảnh theo chủ đề (vd: thiên nhiên, núi, tối giản)...", window, cx);
-        let topics_input =
-            make_input(&cfg.topics, "thiên nhiên, núi, không gian...", window, cx);
+            make_input("landscape", s.explore_placeholder, window, cx);
+        let topics_input = make_input(&cfg.topics, "nature, minimal, space...", window, cx);
         let local_folder_input =
-            make_input(&cfg.local_folder, r"Chọn thư mục ảnh trên máy", window, cx);
-        let resolution_input = make_input(&cfg.resolution, "Auto hoặc 1920x1080", window, cx);
-        let wallhaven_key_input =
-            make_input(&cfg.wallhaven_api_key, "Để trống nếu không có", window, cx);
-        let nasa_key_input =
-            make_input(&cfg.nasa_api_key, "Để trống để dùng mặc định", window, cx);
-        let unsplash_key_input =
-            make_input(&cfg.unsplash_api_key, "Dán khóa truy cập Unsplash", window, cx);
-        let hook_script_input =
-            make_input(&cfg.post_change_script, "Tùy chọn: tệp lệnh chạy sau khi đổi", window, cx);
+            make_input(&cfg.local_folder, s.local_folder_label, window, cx);
+        let resolution_input = make_input(&cfg.resolution, "Auto / 1920x1080", window, cx);
+        let wallhaven_key_input = make_input(&cfg.wallhaven_api_key, "Optional", window, cx);
+        let nasa_key_input = make_input(&cfg.nasa_api_key, "Optional", window, cx);
+        let unsplash_key_input = make_input(&cfg.unsplash_api_key, "Access key", window, cx);
+        let hook_script_input = make_input(&cfg.post_change_script, "Optional script", window, cx);
         let menu_label_input =
-            make_input(&cfg.menu_label, "Đổi hình nền tiếp theo", window, cx);
+            make_input(&cfg.menu_label, crate::config::APP_DISPLAY_NAME, window, cx);
         let hotkey_next_input = make_input(&cfg.hotkey_next, "Ctrl+Alt+W", window, cx);
         let hotkey_prev_input = make_input(&cfg.hotkey_prev, "Ctrl+Alt+Shift+W", window, cx);
 
@@ -293,7 +295,6 @@ impl BackPaintApp {
                 .default_value(cfg.effects.vignette_strength * 100.0)
         });
 
-        // Live UX subscriptions (Enter to search + real-time slider updates)
         let mut subscriptions = Vec::new();
         subscriptions.push(cx.subscribe(
             &explore_query_input,
@@ -312,12 +313,9 @@ impl BackPaintApp {
             }));
         }
 
-        // Handle close-to-tray when enabled
-        window.on_window_should_close(cx, |window, cx| {
-            let close_to_tray = AppConfig::load().close_to_tray;
-            if close_to_tray {
+        window.on_window_should_close(cx, |window, _cx| {
+            if AppConfig::load().close_to_tray {
                 window.minimize_window();
-                let _ = cx;
                 false
             } else {
                 true
@@ -333,8 +331,9 @@ impl BackPaintApp {
             dark_mode,
             busy: false,
             manual_paused: false,
-            status_message: "Sẵn sàng.".to_string(),
+            status_message: s.status_ready.to_string(),
             status_is_error: false,
+            active_reminder: None,
 
             current_entry: None,
             current_preview_path: None,
@@ -373,11 +372,13 @@ impl BackPaintApp {
             update_installing: false,
             available_update: None,
             update_status: None,
+            focus_handle,
             tx,
             rx,
             tray,
             hotkeys,
             last_auto_rotate: Instant::now(),
+            last_reminder: Instant::now(),
             _subscriptions: subscriptions,
         };
 
@@ -391,7 +392,7 @@ impl BackPaintApp {
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
-                    .timer(Duration::from_millis(200))
+                    .timer(Duration::from_millis(250))
                     .await;
                 let keep_going = this.update(cx, |app, cx| {
                     app.tick(cx);
@@ -406,6 +407,15 @@ impl BackPaintApp {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
+        let s = Strings::get(self.cfg.lang());
+
+        // Auto-dismiss in-app reminder sticker popup after its duration
+        if let Some((popup, shown_at)) = &self.active_reminder
+            && shown_at.elapsed() >= Duration::from_secs(popup.duration_secs)
+        {
+            self.active_reminder = None;
+            changed = true;
+        }
 
         while let Ok(ev) = self.rx.try_recv() {
             changed = true;
@@ -415,9 +425,9 @@ impl BackPaintApp {
                     self.status_is_error = !res.success;
                     self.status_message = if res.success {
                         if res.skipped {
-                            "Đã tạm dừng tự động đổi.".to_string()
+                            s.status_paused.to_string()
                         } else {
-                            "Đã cập nhật hình nền.".to_string()
+                            s.status_updated.to_string()
                         }
                     } else {
                         friendly_error(&res.message)
@@ -450,9 +460,7 @@ impl BackPaintApp {
                     if report.removed_any() {
                         let count = report.removed_hkcu_menus.len() + report.removed_tasks.len();
                         self.status_is_error = false;
-                        self.status_message = format!(
-                            "Đã tự động dọn {count} mục menu/tác vụ lịch của phiên bản cũ."
-                        );
+                        self.status_message = format!("Cleaned {count} legacy entries.");
                     }
                     self.spawn_integration_refresh();
                 }
@@ -463,25 +471,20 @@ impl BackPaintApp {
                             if check.has_update {
                                 let ver = check.latest_version.clone();
                                 self.available_update = check.update;
-                                self.update_status = Some(format!("Đã có phiên bản mới v{ver}"));
+                                self.update_status = Some(format!("{}{ver}", s.update_badge_prefix));
                                 if !silent {
                                     self.status_is_error = false;
-                                    self.status_message = format!(
-                                        "Phát hiện phiên bản mới v{ver}. Mở Cài đặt để cập nhật."
-                                    );
+                                    self.status_message =
+                                        format!("{}{ver}", s.update_badge_prefix);
                                 }
                             } else {
                                 self.available_update = None;
-                                self.update_status = Some(format!(
-                                    "Đang dùng bản mới nhất (v{})",
-                                    crate::config::APP_VERSION
-                                ));
+                                self.update_status =
+                                    Some(format!("v{}", crate::config::APP_VERSION));
                                 if !silent {
                                     self.status_is_error = false;
-                                    self.status_message = format!(
-                                        "Bạn đang dùng phiên bản mới nhất (v{}).",
-                                        crate::config::APP_VERSION
-                                    );
+                                    self.status_message =
+                                        format!("Up to date (v{})", crate::config::APP_VERSION);
                                 }
                             }
                         }
@@ -499,8 +502,7 @@ impl BackPaintApp {
                     match result {
                         Ok(ver) => {
                             self.status_is_error = false;
-                            self.status_message =
-                                format!("Đã cập nhật lên v{ver}. Đang khởi động lại...");
+                            self.status_message = format!("Updated to v{ver}. Restarting...");
                             cx.quit();
                             return;
                         }
@@ -523,23 +525,8 @@ impl BackPaintApp {
                 TrayAction::Prev => self.trigger_prev(cx),
                 TrayAction::Forward => self.trigger_forward(cx),
                 TrayAction::Favorite => self.trigger_favorite(cx),
-                TrayAction::ToggleDesktopIcons => {
-                    let ok = crate::os::desktop_tweaks::toggle_desktop_icons();
-                    let s = crate::i18n::Strings::get(self.cfg.lang());
-                    self.status_message = if ok {
-                        s.icons_toggled.to_string()
-                    } else {
-                        "Could not toggle desktop icons.".to_string()
-                    };
-                }
-                TrayAction::TogglePause => {
-                    self.manual_paused = !self.manual_paused;
-                    self.status_message = if self.manual_paused {
-                        "Đã tạm dừng tự động đổi.".to_string()
-                    } else {
-                        "Đã tiếp tục tự động đổi.".to_string()
-                    };
-                }
+                TrayAction::ToggleDesktopIcons => self.trigger_toggle_icons(cx),
+                TrayAction::TogglePause => self.toggle_pause(cx),
                 TrayAction::Quit => {
                     cx.quit();
                     return;
@@ -556,6 +543,7 @@ impl BackPaintApp {
             }
         }
 
+        // Scheduled internal wallpaper rotation
         if !self.manual_paused && !self.busy && self.cfg.internal_interval_minutes > 0 {
             let interval = Duration::from_secs(self.cfg.internal_interval_minutes as u64 * 60);
             if self.last_auto_rotate.elapsed() >= interval {
@@ -565,9 +553,66 @@ impl BackPaintApp {
             }
         }
 
+        // Non-intrusive Anti-Back-Pain reminder check (skips fullscreen games!)
+        let elapsed_mins = (self.last_reminder.elapsed().as_secs() / 60) as u32;
+        if reminder_overlay::should_fire_reminder(elapsed_mins, &self.cfg) {
+            self.trigger_reminder_now(false, cx);
+            changed = true;
+        }
+
         if changed {
             cx.notify();
         }
+    }
+
+    pub fn trigger_reminder_now(&mut self, force_preview: bool, cx: &mut Context<Self>) {
+        if !force_preview && guards::is_fullscreen_active() {
+            return;
+        }
+        self.last_reminder = Instant::now();
+        let popup = ReminderPopup::new(ReminderKind::random(), self.cfg.lang());
+        if !force_preview {
+            reminder_overlay::show_native_reminder(&popup);
+        }
+        self.active_reminder = Some((popup, Instant::now()));
+        cx.notify();
+    }
+
+    pub fn set_language(&mut self, code: &str, cx: &mut Context<Self>) {
+        self.cfg.language = code.to_string();
+        let _ = self.cfg.save();
+        // Rebuild tray menu so labels immediately reflect the new language
+        if let Ok(new_tray) = TrayController::new() {
+            self.tray = Some(new_tray);
+        }
+        let s = Strings::get(self.cfg.lang());
+        self.status_is_error = false;
+        self.status_message = s.status_saved.to_string();
+        cx.notify();
+    }
+
+    pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
+        self.manual_paused = !self.manual_paused;
+        let s = Strings::get(self.cfg.lang());
+        self.status_is_error = false;
+        self.status_message = if self.manual_paused {
+            s.status_paused.to_string()
+        } else {
+            s.status_resumed.to_string()
+        };
+        cx.notify();
+    }
+
+    pub fn trigger_toggle_icons(&mut self, cx: &mut Context<Self>) {
+        let s = Strings::get(self.cfg.lang());
+        let ok = desktop_tweaks::toggle_desktop_icons();
+        self.status_is_error = !ok;
+        self.status_message = if ok {
+            s.status_icons_toggled.to_string()
+        } else {
+            s.status_icons_unsupported.to_string()
+        };
+        cx.notify();
     }
 
     pub fn reload_library_state(&mut self) {
@@ -615,7 +660,11 @@ impl BackPaintApp {
         self.cfg.topics = self.topics_input.read(cx).value().to_string();
         self.cfg.local_folder = self.local_folder_input.read(cx).value().to_string();
         let res = self.resolution_input.read(cx).value().trim().to_string();
-        self.cfg.resolution = if res.is_empty() { "Auto".to_string() } else { res };
+        self.cfg.resolution = if res.is_empty() {
+            "Auto".to_string()
+        } else {
+            res
+        };
         self.cfg.wallhaven_api_key = self.wallhaven_key_input.read(cx).value().to_string();
         self.cfg.nasa_api_key = self.nasa_key_input.read(cx).value().to_string();
         self.cfg.unsplash_api_key = self.unsplash_key_input.read(cx).value().to_string();
@@ -629,17 +678,18 @@ impl BackPaintApp {
 
     pub fn save_config(&mut self, cx: &mut Context<Self>) {
         self.sync_inputs_to_cfg(cx);
+        let s = Strings::get(self.cfg.lang());
         match self.cfg.save() {
             Ok(()) => {
                 if let Some(hk) = self.hotkeys.as_mut() {
                     hk.update(&self.cfg.hotkey_next, &self.cfg.hotkey_prev);
                 }
                 self.status_is_error = false;
-                self.status_message = "Đã lưu cài đặt.".to_string();
+                self.status_message = s.status_saved.to_string();
             }
             Err(_) => {
                 self.status_is_error = true;
-                self.status_message = "Chưa lưu được cài đặt. Vui lòng thử lại.".to_string();
+                self.status_message = s.status_save_failed.to_string();
             }
         }
         cx.notify();
@@ -647,29 +697,42 @@ impl BackPaintApp {
 
     pub fn reset_defaults(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let cfg = AppConfig::default();
-        self.topics_input.update(cx, |s, cx| s.set_value(cfg.topics.clone(), window, cx));
-        self.local_folder_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.resolution_input.update(cx, |s, cx| s.set_value(cfg.resolution.clone(), window, cx));
-        self.wallhaven_key_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.nasa_key_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.unsplash_key_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.hook_script_input.update(cx, |s, cx| s.set_value(String::new(), window, cx));
-        self.menu_label_input.update(cx, |s, cx| s.set_value(cfg.menu_label.clone(), window, cx));
-        self.hotkey_next_input.update(cx, |s, cx| s.set_value(cfg.hotkey_next.clone(), window, cx));
-        self.hotkey_prev_input.update(cx, |s, cx| s.set_value(cfg.hotkey_prev.clone(), window, cx));
+        self.topics_input
+            .update(cx, |s, cx| s.set_value(cfg.topics.clone(), window, cx));
+        self.local_folder_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.resolution_input
+            .update(cx, |s, cx| s.set_value(cfg.resolution.clone(), window, cx));
+        self.wallhaven_key_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.nasa_key_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.unsplash_key_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.hook_script_input
+            .update(cx, |s, cx| s.set_value(String::new(), window, cx));
+        self.menu_label_input
+            .update(cx, |s, cx| s.set_value(cfg.menu_label.clone(), window, cx));
+        self.hotkey_next_input
+            .update(cx, |s, cx| s.set_value(cfg.hotkey_next.clone(), window, cx));
+        self.hotkey_prev_input
+            .update(cx, |s, cx| s.set_value(cfg.hotkey_prev.clone(), window, cx));
         self.blur_slider.update(cx, |s, cx| s.set_value(0.0, window, cx));
         self.dim_slider.update(cx, |s, cx| s.set_value(0.0, window, cx));
-        self.vignette_slider.update(cx, |s, cx| s.set_value(0.0, window, cx));
+        self.vignette_slider
+            .update(cx, |s, cx| s.set_value(0.0, window, cx));
         self.cfg = cfg;
         let _ = self.cfg.save();
+        let s = Strings::get(self.cfg.lang());
         self.status_is_error = false;
-        self.status_message = "Đã khôi phục cài đặt mặc định.".to_string();
+        self.status_message = s.status_reset.to_string();
         cx.notify();
     }
 
     pub fn notify_copied(&mut self, hex: &str, cx: &mut Context<Self>) {
+        let s = Strings::get(self.cfg.lang());
         self.status_is_error = false;
-        self.status_message = format!("Đã sao chép màu {hex}.");
+        self.status_message = format!("{} {hex}", s.status_copied_prefix);
         cx.notify();
     }
 
@@ -679,9 +742,10 @@ impl BackPaintApp {
         }
         self.sync_inputs_to_cfg(cx);
         let _ = self.cfg.save();
+        let s = Strings::get(self.cfg.lang());
         self.busy = true;
         self.status_is_error = false;
-        self.status_message = "Đang đổi hình nền...".to_string();
+        self.status_message = s.status_changing.to_string();
         self.last_auto_rotate = Instant::now();
         let mut cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -698,7 +762,7 @@ impl BackPaintApp {
         }
         self.busy = true;
         self.status_is_error = false;
-        self.status_message = "Đang quay lại ảnh trước...".to_string();
+        self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -714,7 +778,7 @@ impl BackPaintApp {
         }
         self.busy = true;
         self.status_is_error = false;
-        self.status_message = "Đang chuyển sang ảnh tiếp theo...".to_string();
+        self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -729,7 +793,7 @@ impl BackPaintApp {
             return;
         }
         self.busy = true;
-        self.status_message = "Đang đặt hình nền...".to_string();
+        self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -749,7 +813,7 @@ impl BackPaintApp {
             return;
         }
         self.busy = true;
-        self.status_message = "Đang đặt hình nền...".to_string();
+        self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -765,12 +829,11 @@ impl BackPaintApp {
         }
         self.busy = true;
         self.status_is_error = false;
-        self.status_message = format!("Đang tải \"{}\"...", item.title);
+        self.status_message = format!("{} \"{}\"", Strings::get(self.cfg.lang()).loading, item.title);
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let label = item.title.clone();
-            let res = engine::apply_url(&cfg, &item.full_url, &label, &item.copyright);
+            let res = engine::apply_url(&cfg, &item.full_url, &item.title, &item.copyright);
             let _ = tx.send(WorkerEvent::WallpaperChanged(res));
         });
         cx.notify();
@@ -778,15 +841,16 @@ impl BackPaintApp {
 
     pub fn trigger_favorite(&mut self, cx: &mut Context<Self>) {
         let wp = logger::wallpaper_path();
+        let s = Strings::get(self.cfg.lang());
         match history::save_favorite(&wp, self.current_entry.as_ref()) {
             Ok(_) => {
                 self.status_is_error = false;
-                self.status_message = "Đã thêm vào mục Yêu thích.".to_string();
+                self.status_message = s.status_fav_saved.to_string();
                 self.favorite_files = history::list_favorites();
             }
             Err(_) => {
                 self.status_is_error = true;
-                self.status_message = "Chưa có hình nền nào để lưu.".to_string();
+                self.status_message = s.status_fav_empty.to_string();
             }
         }
         cx.notify();
@@ -858,9 +922,6 @@ impl BackPaintApp {
         });
     }
 
-    /// Runs non-blocking startup tasks: removes leftover `.old` binaries from updates,
-    /// cleans legacy HKCU menus / non-elevated scheduled tasks, refreshes OS snapshot,
-    /// and silently checks GitHub for a newer release.
     fn spawn_startup_maintenance(&self) {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -872,7 +933,6 @@ impl BackPaintApp {
                 let snap = IntegrationSnapshot::query();
                 let _ = tx.send(WorkerEvent::IntegrationRefreshed(snap));
             }
-            // Silent background update check after a brief pause so startup stays snappy.
             std::thread::sleep(Duration::from_secs(2));
             let res = updater::check_for_update().map_err(|e| e.to_string());
             let _ = tx.send(WorkerEvent::UpdateChecked(res, true));
@@ -884,7 +944,7 @@ impl BackPaintApp {
             return;
         }
         self.update_checking = true;
-        self.update_status = Some("Đang kiểm tra bản cập nhật...".to_string());
+        self.update_status = Some(Strings::get(self.cfg.lang()).checking.to_string());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let res = updater::check_for_update().map_err(|e| e.to_string());
@@ -902,8 +962,8 @@ impl BackPaintApp {
         };
         self.update_installing = true;
         self.status_is_error = false;
-        self.status_message = format!("Đang tải bản cập nhật v{}...", info.version);
-        self.update_status = Some(format!("Đang tải và xác thực v{}...", info.version));
+        self.status_message = format!("{} v{}...", Strings::get(self.cfg.lang()).updating, info.version);
+        self.update_status = Some(self.status_message.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let target_exe = integration::exe_path();
@@ -922,16 +982,7 @@ impl BackPaintApp {
             .as_ref()
             .map(|u| u.html_url.clone())
             .unwrap_or_else(updater::releases_page_url);
-        #[cfg(target_os = "windows")]
-        {
-            use std::os::windows::process::CommandExt;
-            let _ = std::process::Command::new("cmd.exe")
-                .args(["/C", "start", "", &url])
-                .creation_flags(0x0800_0000)
-                .spawn();
-        }
-        #[cfg(not(target_os = "windows"))]
-        let _ = url;
+        platform::open_url(&url);
     }
 
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
@@ -957,34 +1008,20 @@ impl BackPaintApp {
     }
 
     pub fn open_current_in_explorer(&self) {
-        let path = logger::wallpaper_path();
-        if path.exists() {
-            #[cfg(target_os = "windows")]
-            {
-                use std::os::windows::process::CommandExt;
-                let _ = std::process::Command::new("explorer.exe")
-                    .raw_arg(format!("/select,\"{}\"", path.display()))
-                    .spawn();
-            }
-            #[cfg(not(target_os = "windows"))]
-            let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,{}", path.display()))
-                .spawn();
-        }
+        platform::reveal_file(&logger::wallpaper_path());
     }
 
     pub fn open_favorites_dir(&self) {
-        let dir = logger::favorites_dir();
-        let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
+        platform::open_directory(&logger::favorites_dir());
     }
 
     pub fn open_log_file(&mut self, cx: &mut Context<Self>) {
         let log = logger::log_path();
         if log.exists() {
-            let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
+            platform::open_file(&log);
         } else {
             self.status_is_error = false;
-            self.status_message = "Chưa có nhật ký hoạt động.".to_string();
+            self.status_message = Strings::get(self.cfg.lang()).status_no_logs.to_string();
             cx.notify();
         }
     }
@@ -996,62 +1033,166 @@ impl BackPaintApp {
 
 impl Render for BackPaintApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let lang = self.cfg.lang();
+        let s = Strings::get(lang);
+        let dark = self.dark_mode;
         let status_color = if self.status_is_error {
             cx.theme().danger
         } else {
             cx.theme().muted_foreground
         };
+        let source_label = source_display_name(WallpaperSource::from_i32(self.cfg.source), lang);
+        let active_rem = self.active_reminder.as_ref().map(|(p, _)| p.clone());
 
-        let source_label = WallpaperSource::from_i32(self.cfg.source).display_name();
-
-        h_flex()
+        div()
+            .id("backpaint_root")
+            .track_focus(&self.focus_handle)
             .size_full()
-            .bg(cx.theme().background)
+            .relative()
+            .bg(brand_app_bg(dark))
             .text_color(cx.theme().foreground)
-            .child(sidebar::render(self, cx))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                // Only handle unmodified keys when root (not a text input) has focus
+                if !this.focus_handle.is_focused(window)
+                    || ev.keystroke.modifiers.control
+                    || ev.keystroke.modifiers.alt
+                    || ev.keystroke.modifiers.platform
+                {
+                    return;
+                }
+                match ev.keystroke.key.as_str() {
+                    "left" => this.trigger_prev(cx),
+                    "right" => this.trigger_forward(cx),
+                    "space" => this.trigger_next(true, cx),
+                    "f" => this.trigger_favorite(cx),
+                    "i" => this.trigger_toggle_icons(cx),
+                    _ => {}
+                }
+            }))
             .child(
-                v_flex()
-                    .flex_1()
-                    .h_full()
-                    .overflow_hidden()
+                h_flex()
+                    .size_full()
+                    .child(sidebar::render(self, cx))
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
-                            .w_full()
+                            .h_full()
                             .overflow_hidden()
-                            .p_6()
-                            .child(match self.page {
-                                NavPage::Home => views::home::render(self, cx).into_any_element(),
-                                NavPage::Explore => views::explore::render(self, cx).into_any_element(),
-                                NavPage::Library => views::library::render(self, cx).into_any_element(),
-                                NavPage::Monitors => views::monitors::render(self, cx).into_any_element(),
-                                NavPage::Settings => views::settings::render(self, cx).into_any_element(),
-                                NavPage::Advanced => views::advanced::render(self, cx).into_any_element(),
-                            }),
-                    )
-                    .child(
-                        h_flex()
-                            .h(px(34.))
-                            .px_6()
-                            .items_center()
-                            .justify_between()
-                            .border_t_1()
-                            .border_color(cx.theme().border)
-                            .bg(cx.theme().group_box)
                             .child(
                                 div()
-                                    .text_xs()
-                                    .text_color(status_color)
-                                    .truncate()
-                                    .child(self.status_message.clone()),
+                                    .flex_1()
+                                    .w_full()
+                                    .overflow_hidden()
+                                    .p_6()
+                                    .child(match self.page {
+                                        NavPage::Home => {
+                                            views::home::render(self, cx).into_any_element()
+                                        }
+                                        NavPage::Explore => {
+                                            views::explore::render(self, cx).into_any_element()
+                                        }
+                                        NavPage::Library => {
+                                            views::library::render(self, cx).into_any_element()
+                                        }
+                                        NavPage::Monitors => {
+                                            views::monitors::render(self, cx).into_any_element()
+                                        }
+                                        NavPage::Settings => {
+                                            views::settings::render(self, cx).into_any_element()
+                                        }
+                                        NavPage::Advanced => {
+                                            views::advanced::render(self, cx).into_any_element()
+                                        }
+                                    }),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(cx.theme().muted_foreground)
-                                    .child(source_label),
+                                h_flex()
+                                    .h(px(34.))
+                                    .px_6()
+                                    .items_center()
+                                    .justify_between()
+                                    .border_t_1()
+                                    .border_color(brand_border(dark))
+                                    .bg(brand_card_bg(dark))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(status_color)
+                                            .truncate()
+                                            .child(self.status_message.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if dark {
+                                                rgb(0xfbbf24)
+                                            } else {
+                                                rgb(0xb45309)
+                                            })
+                                            .child(source_label),
+                                    ),
                             ),
                     ),
             )
+            .when_some(active_rem, |el, popup| {
+                let sticker = popup.sticker_path;
+                el.child(
+                    div()
+                        .absolute()
+                        .right(px(20.))
+                        .bottom(px(46.))
+                        .w(px(340.))
+                        .p_3()
+                        .rounded(px(12.))
+                        .bg(brand_card_bg(true))
+                        .border_1()
+                        .border_color(brand_amber())
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .w(px(58.))
+                                .h(px(58.))
+                                .flex_shrink_0()
+                                .rounded(px(10.))
+                                .overflow_hidden()
+                                .bg(brand_app_bg(true))
+                                .child(img(sticker).size_full().object_fit(ObjectFit::Cover)),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(brand_amber())
+                                        .child(s.reminder_badge),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(0xf8fafc))
+                                        .child(popup.message),
+                                )
+                                .child(
+                                    div()
+                                        .id("dismiss_reminder")
+                                        .cursor_pointer()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0x94a3b8))
+                                        .hover(|st| st.text_color(brand_amber()))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.active_reminder = None;
+                                            cx.notify();
+                                        }))
+                                        .child(s.dismiss),
+                                ),
+                        ),
+                )
+            })
     }
 }

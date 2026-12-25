@@ -1,4 +1,3 @@
-use crate::image_ops::parse_hex_color;
 use crate::logger;
 
 #[cfg(target_os = "windows")]
@@ -37,18 +36,47 @@ pub fn is_windows_light_theme() -> bool {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
+#[cfg(target_os = "macos")]
 pub fn is_windows_light_theme() -> bool {
+    // If AppleInterfaceStyle returns "Dark", we're in dark mode; otherwise light.
+    let out = std::process::Command::new("defaults")
+        .args(["read", "-g", "AppleInterfaceStyle"])
+        .output();
+    match out {
+        Ok(o) if o.status.success() => {
+            !String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .eq_ignore_ascii_case("dark")
+        }
+        _ => true,
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn is_windows_light_theme() -> bool {
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "color-scheme"])
+        .output()
+        && out.status.success()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if txt.contains("dark") {
+            return false;
+        }
+        if txt.contains("light") || txt.contains("default") {
+            return true;
+        }
+    }
     false
 }
 
-/// Optional accent color sync into Windows DWM/Explorer registry keys (HKCU, no admin).
+/// Optional accent color sync (Windows DWM/Explorer registry keys, HKCU, no admin).
 #[cfg(target_os = "windows")]
 pub fn sync_accent_color(hex: &str) -> bool {
     if logger::should_skip_os() {
         return false;
     }
-    let Some((r, g, b)) = parse_hex_color(hex) else {
+    let Some((r, g, b)) = crate::image_ops::parse_hex_color(hex) else {
         return false;
     };
 
@@ -57,7 +85,6 @@ pub fn sync_accent_color(hex: &str) -> bool {
     };
     use windows::core::w;
 
-    // DWM ColorizationColor is ARGB, AccentColorMenu is ABGR.
     let abgr: u32 = 0xFF00_0000 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
     let argb: u32 = 0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
 
@@ -114,10 +141,11 @@ pub fn sync_accent_color(hex: &str) -> bool {
 
 #[cfg(not(target_os = "windows"))]
 pub fn sync_accent_color(_hex: &str) -> bool {
+    let _ = logger::should_skip_os();
     false
 }
 
-/// Optional Windows app theme sync based on wallpaper average luminance.
+/// Optional OS Light/Dark theme sync based on wallpaper average luminance.
 #[cfg(target_os = "windows")]
 pub fn sync_app_theme_from_luminance(luminance: f32) {
     if logger::should_skip_os() {
@@ -152,5 +180,31 @@ pub fn sync_app_theme_from_luminance(luminance: f32) {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-pub fn sync_app_theme_from_luminance(_luminance: f32) {}
+#[cfg(target_os = "macos")]
+pub fn sync_app_theme_from_luminance(luminance: f32) {
+    if logger::should_skip_os() {
+        return;
+    }
+    let dark = if luminance >= 0.58 { "false" } else { "true" };
+    let script = format!(
+        "tell application \"System Events\" to tell appearance preferences to set dark mode to {dark}"
+    );
+    let _ = std::process::Command::new("osascript")
+        .args(["-e", &script])
+        .output();
+}
+
+#[cfg(target_os = "linux")]
+pub fn sync_app_theme_from_luminance(luminance: f32) {
+    if logger::should_skip_os() {
+        return;
+    }
+    let scheme = if luminance >= 0.58 {
+        "default"
+    } else {
+        "prefer-dark"
+    };
+    let _ = std::process::Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "color-scheme", scheme])
+        .output();
+}

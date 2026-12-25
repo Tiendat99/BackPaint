@@ -2,21 +2,26 @@ use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::process::Command;
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const MENU_SUBKEY: &str = r"Software\Classes\DesktopBackground\Shell\BackPaint";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const LEGACY_MENU_KEYS: &[&str] = &[
     "ChangeWallpaper",
     "Wallcraft",
     "WallpaperChanger",
     "AutoWallpaper",
 ];
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const LEGACY_TASK_NAMES: &[&str] = &[
     "AutoWallpaper",
     "Wallcraft",
     "WallpaperChanger",
     "ChangeWallpaper",
 ];
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const TASK_NAME: &str = "BackPaint";
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const LEGACY_SIGNATURES: &[&str] = &[
     "wallcraft",
     "wallpaperchanger",
@@ -63,6 +68,10 @@ pub fn exe_path_str() -> String {
 }
 
 pub fn get_menu_command_hkcu() -> String {
+    let sub = read_reg_default_sz(true, &format!(r"{MENU_SUBKEY}\shell\01_new\command"));
+    if !sub.is_empty() {
+        return sub;
+    }
     read_reg_default_sz(true, &format!(r"{MENU_SUBKEY}\command"))
 }
 
@@ -74,6 +83,7 @@ pub fn get_menu_command_hklm() -> String {
     )
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_legacy_menu_command(key_name: &str, command: &str) -> bool {
     if key_name.eq_ignore_ascii_case("BackPaint") {
         return false;
@@ -91,6 +101,7 @@ pub fn is_legacy_menu_command(key_name: &str, command: &str) -> bool {
     LEGACY_SIGNATURES.iter().any(|sig| lower_cmd.contains(sig))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn is_legacy_task_xml(task_name: &str, xml: &str) -> bool {
     let clean_name = task_name.trim_start_matches('\\');
     if clean_name.eq_ignore_ascii_case(TASK_NAME) {
@@ -142,14 +153,21 @@ pub fn find_legacy_hklm_menus() -> Vec<String> {
 }
 
 pub fn find_legacy_tasks() -> Vec<String> {
-    let mut found = Vec::new();
-    for name in LEGACY_TASK_NAMES {
-        let xml = run_hidden_capture("schtasks.exe", &["/Query", "/TN", name, "/XML"]);
-        if is_legacy_task_xml(name, &xml) {
-            found.push((*name).to_string());
+    #[cfg(target_os = "windows")]
+    {
+        let mut found = Vec::new();
+        for name in LEGACY_TASK_NAMES {
+            let xml = run_hidden_capture("schtasks.exe", &["/Query", "/TN", name, "/XML"]);
+            if is_legacy_task_xml(name, &xml) {
+                found.push((*name).to_string());
+            }
         }
+        found
     }
-    found
+    #[cfg(not(target_os = "windows"))]
+    {
+        Vec::new()
+    }
 }
 
 /// Automatically removes legacy right-click menus (HKCU) and scheduled tasks
@@ -170,7 +188,7 @@ pub fn cleanup_legacy_non_elevated() -> LegacyCleanupReport {
             .map(|o| o.status.success())
             .unwrap_or(false);
         if ok {
-            crate::logger::info(&format!("Đã tự động dọn menu chuột phải cũ: {full}"));
+            crate::logger::info(&format!("Removed legacy context menu: {full}"));
             report.removed_hkcu_menus.push(key);
         }
     }
@@ -183,7 +201,7 @@ pub fn cleanup_legacy_non_elevated() -> LegacyCleanupReport {
             .map(|o| o.status.success())
             .unwrap_or(false);
         if ok {
-            crate::logger::info(&format!("Đã tự động dọn tác vụ lịch cũ: \\{name}"));
+            crate::logger::info(&format!("Removed legacy scheduled task: \\{name}"));
             report.removed_tasks.push(name);
         } else {
             report.remaining_tasks.push(name);
@@ -200,9 +218,13 @@ pub fn cleanup_legacy_non_elevated() -> LegacyCleanupReport {
 }
 
 pub fn is_menu_pointing_to_self() -> bool {
-    let expected = format!("\"{}\" --next", exe_path_str());
+    let exe = exe_path_str();
+    let expected_sub = format!("\"{exe}\" --next --force");
+    let expected_legacy = format!("\"{exe}\" --next");
     let cur = get_menu_command_hkcu();
-    !cur.is_empty() && cur.trim().eq_ignore_ascii_case(&expected)
+    !cur.is_empty()
+        && (cur.trim().eq_ignore_ascii_case(&expected_sub)
+            || cur.trim().eq_ignore_ascii_case(&expected_legacy))
 }
 
 #[cfg(target_os = "windows")]
@@ -211,71 +233,108 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
     };
 
-    let clean_label = if label.trim().is_empty() {
-        "Đổi hình nền tiếp theo"
+    let s = crate::i18n::Strings::get(crate::config::AppConfig::load().lang());
+    let root_label = if label.trim().is_empty() {
+        crate::config::APP_DISPLAY_NAME
     } else {
         label.trim()
     };
     let exe = exe_path_str();
     let icon = format!("{exe},0");
-    let cmd = format!("\"{exe}\" --next");
 
-    unsafe {
+    // Clean old flat command subkey if migrating from v1.0/v1.1.
+    let _ = Command::new("reg.exe")
+        .args(["delete", &format!(r"HKCU\{MENU_SUBKEY}"), "/f"])
+        .creation_flags(0x0800_0000)
+        .status();
+
+    let create_key = |sub: &str| -> Result<windows::Win32::System::Registry::HKEY> {
         let mut hkey = Default::default();
-        let sub_w: Vec<u16> = MENU_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            windows::core::PCWSTR(sub_w.as_ptr()),
-            Some(0),
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut hkey,
-            None,
-        )
-        .ok()
-        .map_err(|e| anyhow!("Không tạo được HKCU key: {e}"))?;
-        set_reg_sz(hkey, None, clean_label);
-        set_reg_sz(hkey, Some("Icon"), &icon);
-        let _ = RegCloseKey(hkey);
+        let sub_w: Vec<u16> = sub.encode_utf16().chain(std::iter::once(0)).collect();
+        unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                windows::core::PCWSTR(sub_w.as_ptr()),
+                Some(0),
+                None,
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                None,
+                &mut hkey,
+                None,
+            )
+            .ok()
+            .map_err(|e| anyhow!("HKCU key create failed ({sub}): {e}"))?;
+        }
+        Ok(hkey)
+    };
 
-        let mut hcmd = Default::default();
-        let cmd_sub = format!(r"{MENU_SUBKEY}\command");
-        let cmd_w: Vec<u16> = cmd_sub.encode_utf16().chain(std::iter::once(0)).collect();
-        RegCreateKeyExW(
-            HKEY_CURRENT_USER,
-            windows::core::PCWSTR(cmd_w.as_ptr()),
-            Some(0),
-            None,
-            REG_OPTION_NON_VOLATILE,
-            KEY_SET_VALUE,
-            None,
-            &mut hcmd,
-            None,
-        )
-        .ok()
-        .map_err(|e| anyhow!("Không tạo được HKCU command key: {e}"))?;
-        set_reg_sz(hcmd, None, &cmd);
-        let _ = RegCloseKey(hcmd);
+    // Parent cascading submenu key
+    let hroot = create_key(MENU_SUBKEY)?;
+    unsafe {
+        set_reg_sz(hroot, Some("MUIVerb"), root_label);
+        set_reg_sz(hroot, Some("Icon"), &icon);
+        set_reg_sz(hroot, Some("SubCommands"), "");
+        let _ = RegCloseKey(hroot);
     }
-    // Automatically clean up stale HKCU context menu entries from older versions.
+
+    let items: [(&str, &str, String, bool); 6] = [
+        ("01_new", s.new_wallpaper, format!("\"{exe}\" --next --force"), false),
+        ("02_prev", s.prev_wallpaper, format!("\"{exe}\" --prev"), false),
+        ("03_next", s.next_wallpaper, format!("\"{exe}\" --forward"), false),
+        ("04_fav", s.save_favorite, format!("\"{exe}\" --favorite"), false),
+        ("05_icons", s.toggle_desktop_icons, format!("\"{exe}\" --toggle-icons"), true),
+        ("06_open", s.open_app, format!("\"{exe}\""), true),
+    ];
+
+    for (key, verb, cmd, sep_before) in items {
+        let item_sub = format!(r"{MENU_SUBKEY}\shell\{key}");
+        let hitem = create_key(&item_sub)?;
+        unsafe {
+            set_reg_sz(hitem, Some("MUIVerb"), verb);
+            if sep_before {
+                let ecf_sep: u32 = 0x20; // ECF_SEPARATORBEFORE
+                let _ = windows::Win32::System::Registry::RegSetValueExW(
+                    hitem,
+                    windows::core::w!("CommandFlags"),
+                    Some(0),
+                    windows::Win32::System::Registry::REG_DWORD,
+                    Some(&ecf_sep.to_le_bytes()),
+                );
+            }
+            if key == "06_open" {
+                set_reg_sz(hitem, Some("Icon"), &icon);
+            }
+            let _ = RegCloseKey(hitem);
+        }
+
+        let cmd_sub = format!(r"{item_sub}\command");
+        let hcmd = create_key(&cmd_sub)?;
+        unsafe {
+            set_reg_sz(hcmd, None, &cmd);
+            let _ = RegCloseKey(hcmd);
+        }
+    }
+
     let _ = cleanup_legacy_non_elevated();
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn install_menu_hkcu(_label: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        install_linux_desktop_entry();
+    }
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 pub fn remove_menu_hkcu() -> Result<()> {
-    let status = Command::new("reg.exe")
+    let _ = Command::new("reg.exe")
         .args(["delete", &format!(r"HKCU\{MENU_SUBKEY}"), "/f"])
-        .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+        .creation_flags(0x0800_0000)
         .status();
-    let _ = status;
     Ok(())
 }
 
@@ -321,6 +380,7 @@ pub fn cleanup_legacy_elevated() -> Result<String> {
     Err(anyhow!("Chỉ hỗ trợ trên Windows"))
 }
 
+#[cfg(target_os = "windows")]
 pub fn get_task_info() -> TaskInfo {
     let mut info = TaskInfo::default();
     let xml = run_hidden_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"]);
@@ -337,6 +397,65 @@ pub fn get_task_info() -> TaskInfo {
     info
 }
 
+#[cfg(target_os = "macos")]
+fn macos_plist_path() -> Option<PathBuf> {
+    dirs::home_dir().map(|h| h.join("Library/LaunchAgents/com.backpaint.app.plist"))
+}
+
+#[cfg(target_os = "macos")]
+pub fn get_task_info() -> TaskInfo {
+    let mut info = TaskInfo::default();
+    if let Some(p) = macos_plist_path()
+        && p.exists()
+    {
+        let xml = std::fs::read_to_string(&p).unwrap_or_default();
+        info.exists = true;
+        info.command = exe_path_str();
+        info.arguments = if xml.contains("--next") {
+            "--next".to_string()
+        } else {
+            String::new()
+        };
+    }
+    info
+}
+
+#[cfg(target_os = "linux")]
+fn linux_autostart_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("autostart/backpaint.desktop"))
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_desktop_entry() {
+    if let Some(data_dir) = dirs::data_dir() {
+        let apps = data_dir.join("applications");
+        let _ = std::fs::create_dir_all(&apps);
+        let exe = exe_path_str();
+        let entry = format!(
+            "[Desktop Entry]\nType=Application\nName=Back Pain't\nComment=Lightweight wallpaper manager & spine savior\nExec=\"{exe}\"\nIcon=backpaint\nCategories=Utility;Graphics;\nTerminal=false\n"
+        );
+        let _ = std::fs::write(apps.join("backpaint.desktop"), entry);
+    }
+}
+
+#[cfg(target_os = "linux")]
+pub fn get_task_info() -> TaskInfo {
+    let mut info = TaskInfo::default();
+    if let Some(p) = linux_autostart_path()
+        && p.exists()
+    {
+        let content = std::fs::read_to_string(&p).unwrap_or_default();
+        info.exists = true;
+        info.command = exe_path_str();
+        info.arguments = if content.contains("--next") {
+            "--next".to_string()
+        } else {
+            String::new()
+        };
+    }
+    info
+}
+
 pub fn is_task_pointing_to_self(info: &TaskInfo) -> bool {
     if !info.exists {
         return false;
@@ -346,6 +465,7 @@ pub fn is_task_pointing_to_self(info: &TaskInfo) -> bool {
         && info.arguments.to_ascii_lowercase().contains("--next")
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32) -> String {
     let escaped_exe = xml_escape(exe);
     let delay_xml = if logon_delay_seconds > 0 {
@@ -401,11 +521,11 @@ pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32
     )
 }
 
+#[cfg(target_os = "windows")]
 pub fn install_or_update_task(interval_minutes: i32, logon_delay_seconds: i32) -> Result<String> {
     let xml = build_task_xml(&exe_path_str(), interval_minutes, logon_delay_seconds);
     let tmp = std::env::temp_dir().join(format!("BackPaint_{}.xml", uuid::Uuid::new_v4().simple()));
 
-    // Write UTF-16LE with BOM for schtasks.exe
     let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
     for u in xml.encode_utf16() {
         utf16_bytes.extend_from_slice(&u.to_le_bytes());
@@ -427,18 +547,79 @@ pub fn install_or_update_task(interval_minutes: i32, logon_delay_seconds: i32) -
     res
 }
 
+#[cfg(target_os = "macos")]
+pub fn install_or_update_task(interval_minutes: i32, _logon_delay_seconds: i32) -> Result<String> {
+    let path = macos_plist_path().ok_or_else(|| anyhow!("No home directory"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let exe = xml_escape(&exe_path_str());
+    let interval_xml = if interval_minutes > 0 {
+        format!("  <key>StartInterval</key>\n  <integer>{}</integer>\n", interval_minutes * 60)
+    } else {
+        String::new()
+    };
+    let plist = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+<plist version=\"1.0\">\n<dict>\n\
+  <key>Label</key><string>com.backpaint.app</string>\n\
+  <key>ProgramArguments</key>\n  <array>\n    <string>{exe}</string>\n    <string>--next</string>\n  </array>\n\
+  <key>RunAtLoad</key><true/>\n\
+{interval_xml}</dict>\n</plist>\n"
+    );
+    std::fs::write(&path, plist)?;
+    let _ = Command::new("launchctl")
+        .args(["load", "-w", &path.to_string_lossy()])
+        .output();
+    Ok("LaunchAgent installed".to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn install_or_update_task(_interval_minutes: i32, _logon_delay_seconds: i32) -> Result<String> {
+    let path = linux_autostart_path().ok_or_else(|| anyhow!("No config directory"))?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    let exe = exe_path_str();
+    let desktop = format!(
+        "[Desktop Entry]\nType=Application\nName=Back Pain't\nExec=\"{exe}\" --next\nHidden=false\nX-GNOME-Autostart-enabled=true\n"
+    );
+    std::fs::write(&path, desktop)?;
+    install_linux_desktop_entry();
+    Ok("Autostart desktop entry created".to_string())
+}
+
+#[cfg(target_os = "windows")]
 pub fn delete_task() -> Result<String> {
     run_schtasks_with_elevation(&["/Delete", "/TN", TASK_NAME, "/F"])
 }
 
+#[cfg(target_os = "macos")]
+pub fn delete_task() -> Result<String> {
+    if let Some(path) = macos_plist_path() {
+        let _ = Command::new("launchctl")
+            .args(["unload", "-w", &path.to_string_lossy()])
+            .output();
+        let _ = std::fs::remove_file(path);
+    }
+    Ok("LaunchAgent removed".to_string())
+}
+
+#[cfg(target_os = "linux")]
+pub fn delete_task() -> Result<String> {
+    if let Some(path) = linux_autostart_path() {
+        let _ = std::fs::remove_file(path);
+    }
+    Ok("Autostart removed".to_string())
+}
+
+#[cfg(target_os = "windows")]
 fn run_schtasks_with_elevation(args: &[&str]) -> Result<String> {
-    #[cfg(target_os = "windows")]
     let output = Command::new("schtasks.exe")
         .args(args)
         .creation_flags(0x0800_0000)
         .output()?;
-    #[cfg(not(target_os = "windows"))]
-    let output = Command::new("schtasks.exe").args(args).output()?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
@@ -503,18 +684,13 @@ fn run_elevated(file: &str, args: &str) -> Result<u32> {
     }
 }
 
-#[cfg(not(target_os = "windows"))]
-fn run_elevated(_file: &str, _args: &str) -> Result<u32> {
-    Err(anyhow!("Chỉ hỗ trợ trên Windows"))
-}
-
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 
+#[cfg(target_os = "windows")]
 fn run_hidden_capture(file: &str, args: &[&str]) -> String {
     let mut cmd = Command::new(file);
     cmd.args(args);
-    #[cfg(target_os = "windows")]
     cmd.creation_flags(0x0800_0000);
     match cmd.output() {
         Ok(out) => {
@@ -609,6 +785,7 @@ fn read_reg_default_sz(_hkcu: bool, _subkey: &str) -> String {
     String::new()
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 fn extract_xml_tag(xml: &str, tag: &str) -> String {
     let lower = xml.to_ascii_lowercase();
     let open = format!("<{}>", tag.to_ascii_lowercase());
@@ -623,6 +800,7 @@ fn extract_xml_tag(xml: &str, tag: &str) -> String {
     xml[content_start..content_start + rel_end].trim().to_string()
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

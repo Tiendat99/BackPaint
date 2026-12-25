@@ -29,6 +29,12 @@ pub struct TrayController {
 
 impl TrayController {
     pub fn new() -> anyhow::Result<Self> {
+        #[cfg(target_os = "linux")]
+        {
+            if std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err() {
+                return Err(anyhow::anyhow!("No display available for system tray"));
+            }
+        }
         let s = Strings::get(AppConfig::load().lang());
         let menu = Menu::new();
         let m_open = MenuItem::new(s.open_app, true, None);

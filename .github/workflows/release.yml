@@ -12,44 +12,110 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  release:
+  build-windows:
     runs-on: windows-latest
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
 
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache Cargo dependencies
-        uses: Swatinem/rust-cache@v2
-
-      - name: Check if release already exists
-        id: check_release
-        shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release view "${{ github.ref_name }}" --repo "${{ github.repository }}" *> $null
-          if ($LASTEXITCODE -eq 0) {
-            "exists=true" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          } else {
-            "exists=false" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
-          }
-
-      - name: Build & package release
-        if: steps.check_release.outputs.exists == 'false'
+      - name: Build & package Windows portable ZIP
         shell: pwsh
         run: |
           .\build.ps1 -Package
           .\tests\smoke-test.ps1 -ExePath .\dist\BackPaint.exe
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backpaint-win64
+          path: dist/BackPaint-win64.zip
+
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-latest
+            target: aarch64-apple-darwin
+            zip: BackPaint-macos-arm64.zip
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            zip: BackPaint-macos-x64.zip
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Build & package macOS portable ZIP
+        run: |
+          cargo build --release --bin BackPaint --target ${{ matrix.target }}
+          mkdir -p stage dist
+          cp target/${{ matrix.target }}/release/BackPaint stage/BackPaint
+          chmod +x stage/BackPaint
+          cp README.md LICENSE stage/
+          (cd stage && zip -r ../dist/${{ matrix.zip }} .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.zip }}
+          path: dist/${{ matrix.zip }}
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config cmake clang libfontconfig1-dev libfreetype-dev \
+            libssl-dev libxcb1-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libwayland-dev libgtk-3-dev libayatana-appindicator3-dev \
+            libvulkan-dev libasound2-dev libdbus-1-dev libxdo-dev \
+            libxcb-shape0-dev libxcb-xfixes0-dev libxcb-xkb-dev zip
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build & package Linux portable ZIP
+        run: |
+          cargo build --release --bin BackPaint
+          mkdir -p stage dist
+          cp target/release/BackPaint stage/BackPaint
+          chmod +x stage/BackPaint
+          cp README.md LICENSE assets/logo.png stage/
+          (cd stage && zip -r ../dist/BackPaint-linux-x64.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: backpaint-linux-x64
+          path: dist/BackPaint-linux-x64.zip
+
+  publish:
+    needs: [build-windows, build-macos, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd release-assets
+          sha256sum *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
       - name: Publish GitHub Release
-        if: steps.check_release.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
           files: |
-            dist/BackPaint-win64.zip
-            dist/BackPaint.exe
-            dist/SHA256SUMS.txt
+            release-assets/*.zip
+            release-assets/SHA256SUMS.txt

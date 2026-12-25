@@ -8,8 +8,6 @@ use uuid::Uuid;
 
 pub const APP_NAME: &str = "BackPaint";
 pub const APP_DISPLAY_NAME: &str = "Back Pain't";
-pub const ACCENT_HEX: &str = "#f59e0b";
-pub const ICON_BG_HEX: &str = "#1e293b";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "Tiendat99/BackPaint";
 
@@ -52,29 +50,6 @@ impl WallpaperSource {
             Self::NasaApod => "NasaApod",
             Self::Wikimedia => "Wikimedia",
             Self::Unsplash => "Unsplash",
-        }
-    }
-
-    pub fn display_name(self) -> &'static str {
-        match self {
-            Self::Picsum => "Ngẫu nhiên",
-            Self::WallhavenTopic => "Wallhaven",
-            Self::LocalFolder => "Ảnh của tôi",
-            Self::BingDaily => "Bing hôm nay",
-            Self::NasaApod => "Vũ trụ (NASA)",
-            Self::Wikimedia => "Wikimedia",
-            Self::Unsplash => "Unsplash",
-        }
-    }
-
-    pub fn fit_style_label(fit: &str) -> &'static str {
-        match fit.trim().to_ascii_lowercase().as_str() {
-            "fit" => "Vừa khung",
-            "stretch" => "Kéo giãn",
-            "center" => "Căn giữa",
-            "tile" => "Lặp ô",
-            "span" => "Trải dài",
-            _ => "Lấp đầy",
         }
     }
 
@@ -195,7 +170,7 @@ impl Default for AppConfig {
             max_history: 20,
             interval_minutes: 0,
             logon_delay_seconds: 30,
-            menu_label: "Đổi hình nền tiếp theo".to_string(),
+            menu_label: APP_DISPLAY_NAME.to_string(),
 
             local_recursive: false,
             bing_market: "en-US".to_string(),
@@ -260,7 +235,7 @@ impl AppConfig {
         }
         self.logon_delay_seconds = self.logon_delay_seconds.clamp(0, 600);
         if self.menu_label.trim().is_empty() {
-            self.menu_label = "Đổi hình nền tiếp theo".to_string();
+            self.menu_label = APP_DISPLAY_NAME.to_string();
         }
         if self.bing_market.trim().is_empty() {
             self.bing_market = "en-US".to_string();
@@ -273,6 +248,7 @@ impl AppConfig {
             _ => self.monitor_mode = "Same".to_string(),
         }
         self.low_battery_percent = self.low_battery_percent.clamp(5, 80);
+        self.reminder_interval_minutes = self.reminder_interval_minutes.clamp(0, 240);
         self.effects.normalize();
     }
 

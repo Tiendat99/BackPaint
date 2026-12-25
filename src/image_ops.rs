@@ -177,6 +177,29 @@ pub fn process_and_save_atomic(
     })
 }
 
+pub fn process_and_save_atomic_with_tweaks(
+    bytes: &[u8],
+    ext_hint: &str,
+    target_path: &Path,
+    cfg: &crate::config::AppConfig,
+) -> Result<ProcessedImage> {
+    let img = decode_and_validate(bytes, ext_hint)?;
+    let (palette, luminance) = extract_palette(&img, 5);
+    let adjusted = crate::os::desktop_tweaks::apply_time_of_day_now(&img, cfg);
+    let fx_img = DynamicImage::ImageRgb8(apply_effects(&adjusted, &cfg.effects));
+    let final_img = crate::os::desktop_tweaks::bake_overlay(&fx_img, cfg, cfg.lang()).to_rgb8();
+    let (width, height) = final_img.dimensions();
+    let jpeg_bytes = encode_jpeg(&final_img, JPEG_QUALITY)?;
+    atomic_write_bytes(target_path, &jpeg_bytes)?;
+    Ok(ProcessedImage {
+        width,
+        height,
+        palette,
+        luminance,
+        jpeg_bytes,
+    })
+}
+
 pub fn crop_for_span(
     img: &RgbImage,
     mon_rect: (i32, i32, i32, i32),
