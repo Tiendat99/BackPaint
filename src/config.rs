@@ -7,6 +7,9 @@ use std::path::Path;
 use uuid::Uuid;
 
 pub const APP_NAME: &str = "BackPaint";
+pub const APP_DISPLAY_NAME: &str = "Back Pain't";
+pub const ACCENT_HEX: &str = "#f59e0b";
+pub const ICON_BG_HEX: &str = "#1e293b";
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const GITHUB_REPO: &str = "Tiendat99/BackPaint";
 
@@ -162,6 +165,14 @@ pub struct AppConfig {
     pub close_to_tray: bool,
     pub start_minimized: bool,
     pub internal_interval_minutes: u32,
+
+    // v4 fields (i18n + non-Windhawk desktop tweaks)
+    pub language: String,
+    pub time_of_day_filter: bool,
+    pub overlay_enabled: bool,
+    pub overlay_show_clock: bool,
+    pub overlay_show_date: bool,
+    pub overlay_show_reminder: bool,
 }
 
 impl Default for AppConfig {
@@ -203,11 +214,23 @@ impl Default for AppConfig {
             close_to_tray: true,
             start_minimized: false,
             internal_interval_minutes: 0,
+            language: "auto".to_string(),
+            time_of_day_filter: false,
+            overlay_enabled: false,
+            overlay_show_clock: true,
+            overlay_show_date: true,
+            overlay_show_reminder: true,
+            reminder_enabled: true,
+            reminder_interval_minutes: 45,
         }
     }
 }
 
 impl AppConfig {
+    pub fn lang(&self) -> crate::i18n::Lang {
+        crate::i18n::Lang::from_config(&self.language)
+    }
+
     pub fn source_enum(&self) -> WallpaperSource {
         WallpaperSource::from_i32(self.source)
     }

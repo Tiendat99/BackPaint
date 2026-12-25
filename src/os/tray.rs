@@ -1,4 +1,5 @@
-use crate::config::APP_NAME;
+use crate::config::{APP_DISPLAY_NAME, AppConfig};
+use crate::i18n::Strings;
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -9,6 +10,7 @@ pub enum TrayAction {
     Prev,
     Forward,
     Favorite,
+    ToggleDesktopIcons,
     TogglePause,
     Quit,
 }
@@ -20,20 +22,23 @@ pub struct TrayController {
     id_prev: tray_icon::menu::MenuId,
     id_forward: tray_icon::menu::MenuId,
     id_fav: tray_icon::menu::MenuId,
+    id_toggle_icons: tray_icon::menu::MenuId,
     id_pause: tray_icon::menu::MenuId,
     id_quit: tray_icon::menu::MenuId,
 }
 
 impl TrayController {
     pub fn new() -> anyhow::Result<Self> {
+        let s = Strings::get(AppConfig::load().lang());
         let menu = Menu::new();
-        let m_open = MenuItem::new("Mở BackPaint", true, None);
-        let m_next = MenuItem::new("Đổi hình nền ngay", true, None);
-        let m_prev = MenuItem::new("← Ảnh trước", true, None);
-        let m_forward = MenuItem::new("Ảnh tiếp →", true, None);
-        let m_fav = MenuItem::new("★ Lưu yêu thích", true, None);
-        let m_pause = MenuItem::new("Tạm dừng tự động đổi", true, None);
-        let m_quit = MenuItem::new("Thoát", true, None);
+        let m_open = MenuItem::new(s.open_app, true, None);
+        let m_next = MenuItem::new(s.new_wallpaper, true, None);
+        let m_prev = MenuItem::new(s.prev_wallpaper, true, None);
+        let m_forward = MenuItem::new(s.next_wallpaper, true, None);
+        let m_fav = MenuItem::new(s.save_favorite, true, None);
+        let m_toggle_icons = MenuItem::new(s.toggle_desktop_icons, true, None);
+        let m_pause = MenuItem::new(s.toggle_pause, true, None);
+        let m_quit = MenuItem::new(s.quit, true, None);
 
         menu.append(&m_open)?;
         menu.append(&PredefinedMenuItem::separator())?;
@@ -42,6 +47,7 @@ impl TrayController {
         menu.append(&m_forward)?;
         menu.append(&m_fav)?;
         menu.append(&PredefinedMenuItem::separator())?;
+        menu.append(&m_toggle_icons)?;
         menu.append(&m_pause)?;
         menu.append(&PredefinedMenuItem::separator())?;
         menu.append(&m_quit)?;
@@ -49,7 +55,7 @@ impl TrayController {
         let icon = load_tray_icon();
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip(APP_NAME)
+            .with_tooltip(APP_DISPLAY_NAME)
             .with_icon(icon)
             .build()?;
 
@@ -60,6 +66,7 @@ impl TrayController {
             id_prev: m_prev.id().clone(),
             id_forward: m_forward.id().clone(),
             id_fav: m_fav.id().clone(),
+            id_toggle_icons: m_toggle_icons.id().clone(),
             id_pause: m_pause.id().clone(),
             id_quit: m_quit.id().clone(),
         })
@@ -78,6 +85,8 @@ impl TrayController {
             Some(TrayAction::Forward)
         } else if id == &self.id_fav {
             Some(TrayAction::Favorite)
+        } else if id == &self.id_toggle_icons {
+            Some(TrayAction::ToggleDesktopIcons)
         } else if id == &self.id_pause {
             Some(TrayAction::TogglePause)
         } else if id == &self.id_quit {

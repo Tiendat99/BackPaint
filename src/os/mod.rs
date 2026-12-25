@@ -1,10 +1,12 @@
 pub mod desktop;
+pub mod desktop_tweaks;
 pub mod guards;
 pub mod hook;
 pub mod hotkey;
 pub mod integration;
 pub mod ipc;
 pub mod lockscreen;
+pub mod reminder_overlay;
 pub mod theme;
 pub mod tray;
 pub mod wic;

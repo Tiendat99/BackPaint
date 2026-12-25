@@ -4,6 +4,7 @@ mod cli;
 mod config;
 mod engine;
 mod history;
+mod i18n;
 mod image_ops;
 mod logger;
 mod os;
