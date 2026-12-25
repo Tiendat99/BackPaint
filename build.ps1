@@ -1,6 +1,7 @@
 param(
     [switch]$Deploy,
-    [switch]$DebugBuild
+    [switch]$DebugBuild,
+    [switch]$Package
 )
 
 $ErrorActionPreference = "Stop"
@@ -8,6 +9,8 @@ $ErrorActionPreference = "Stop"
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $RootDir "dist"
 $OutExe = Join-Path $DistDir "BackPaint.exe"
+$OutZip = Join-Path $DistDir "BackPaint-win64.zip"
+$OutSums = Join-Path $DistDir "SHA256SUMS.txt"
 $DeployDir = "E:\App"
 $DeployExe = Join-Path $DeployDir "BackPaint.exe"
 
@@ -45,6 +48,32 @@ if (-not (Test-Path $BuiltExe)) {
 Copy-Item -Path $BuiltExe -Destination $OutExe -Force
 $Info = Get-Item $OutExe
 Write-Host ("Build OK: {0} ({1:N0} bytes, v{2})" -f $Info.FullName, $Info.Length, $Info.VersionInfo.FileVersion)
+
+if ($Package) {
+    $StageDir = Join-Path $DistDir "BackPaint-win64"
+    if (Test-Path $StageDir) {
+        Remove-Item -Path $StageDir -Recurse -Force
+    }
+    New-Item -ItemType Directory -Path $StageDir -Force | Out-Null
+    Copy-Item -Path $OutExe -Destination (Join-Path $StageDir "BackPaint.exe") -Force
+    Copy-Item -Path (Join-Path $RootDir "README.md") -Destination (Join-Path $StageDir "README.md") -Force
+    Copy-Item -Path (Join-Path $RootDir "LICENSE") -Destination (Join-Path $StageDir "LICENSE") -Force
+
+    if (Test-Path $OutZip) {
+        Remove-Item -Path $OutZip -Force
+    }
+    Compress-Archive -Path (Join-Path $StageDir "*") -DestinationPath $OutZip -CompressionLevel Optimal
+    Remove-Item -Path $StageDir -Recurse -Force
+
+    $ZipHash = (Get-FileHash -Path $OutZip -Algorithm SHA256).Hash.ToLowerInvariant()
+    $ExeHash = (Get-FileHash -Path $OutExe -Algorithm SHA256).Hash.ToLowerInvariant()
+    $SumsContent = "$ZipHash  BackPaint-win64.zip`r`n$ExeHash  BackPaint.exe`r`n"
+    [System.IO.File]::WriteAllText($OutSums, $SumsContent, (New-Object System.Text.UTF8Encoding($false)))
+
+    $ZipInfo = Get-Item $OutZip
+    Write-Host ("Package OK: {0} ({1:N0} bytes)" -f $ZipInfo.FullName, $ZipInfo.Length)
+    Write-Host ("Checksums OK: {0}" -f $OutSums)
+}
 
 if ($Deploy) {
     if (-not (Test-Path $DeployDir)) {

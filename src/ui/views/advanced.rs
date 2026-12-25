@@ -105,15 +105,25 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         ),
                 )
                 .when(snap.legacy_menu_exists, |el| {
+                    let details = if snap.legacy_items_summary.is_empty() {
+                        "Phát hiện mục menu/tác vụ lịch cũ cần dọn dẹp".to_string()
+                    } else {
+                        format!(
+                            "Phát hiện mục cũ cần dọn: {}",
+                            snap.legacy_items_summary.join(", ")
+                        )
+                    };
                     el.child(
                         h_flex()
                             .justify_between()
                             .items_center()
+                            .gap_2()
                             .child(
                                 div()
+                                    .flex_1()
                                     .text_xs()
                                     .text_color(cx.theme().warning)
-                                    .child("Phát hiện mục menu cũ cần dọn dẹp (cần quyền quản trị)"),
+                                    .child(details),
                             )
                             .child(
                                 Button::new("btn_clean_old_menu")
@@ -121,15 +131,28 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                     .small()
                                     .label("Dọn dẹp")
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        match integration::remove_menu_hklm_elevated() {
-                                            Ok(m) => {
-                                                this.status_is_error = false;
-                                                this.status_message = m;
+                                        let report = integration::cleanup_legacy_non_elevated();
+                                        if report.has_remaining() {
+                                            match integration::cleanup_legacy_elevated() {
+                                                Ok(m) => {
+                                                    this.status_is_error = false;
+                                                    this.status_message = m;
+                                                }
+                                                Err(_) => {
+                                                    this.status_is_error = true;
+                                                    this.status_message =
+                                                        "Đã hủy hoặc chưa dọn được mục cũ."
+                                                            .to_string();
+                                                }
                                             }
-                                            Err(_) => {
-                                                this.status_is_error = true;
-                                                this.status_message = "Đã hủy hoặc chưa dọn được mục cũ.".to_string();
-                                            }
+                                        } else {
+                                            this.status_is_error = false;
+                                            this.status_message = if report.removed_any() {
+                                                "Đã dọn dẹp sạch các mục menu và tác vụ lịch cũ."
+                                                    .to_string()
+                                            } else {
+                                                "Không còn mục cũ nào cần dọn dẹp.".to_string()
+                                            };
                                         }
                                         this.spawn_integration_refresh();
                                         cx.notify();
@@ -319,8 +342,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .small()
                                         .icon(IconName::FileText)
                                         .label("Xem nhật ký")
-                                        .on_click(cx.listener(|this, _, _, _| {
-                                            this.open_log_file();
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_log_file(cx);
                                         })),
                                 )
                                 .child(

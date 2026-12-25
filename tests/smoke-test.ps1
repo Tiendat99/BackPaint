@@ -9,6 +9,14 @@ if (-not (Test-Path $ExePath)) {
     throw "Exe not found: $ExePath"
 }
 
+$CargoToml = Get-Content (Join-Path (Split-Path -Parent $PSScriptRoot) "Cargo.toml") -Raw -Encoding UTF8
+if ($CargoToml -match '(?m)^version\s*=\s*"([^"]+)"') {
+    $ExpectedVersion = $Matches[1]
+} else {
+    throw "Could not parse version from Cargo.toml"
+}
+$ExpectedVersionRegex = [regex]::Escape($ExpectedVersion)
+
 $Passed = 0
 $Failed = 0
 
@@ -69,7 +77,11 @@ try {
     Write-Host "=== BackPaint Smoke Test: $ExePath ==="
 
     $rHelp = Invoke-Exe "--help"
-    Assert-True "CLI --help outputs BackPaint v1.0.0" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "BackPaint" -and $rHelp.StdOut -match "v1\.0\.0" -and $rHelp.StdOut -match "--forward") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
+    Assert-True "CLI --help outputs BackPaint v$ExpectedVersion and new flags" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "BackPaint" -and $rHelp.StdOut -match "v$ExpectedVersionRegex" -and $rHelp.StdOut -match "--forward" -and $rHelp.StdOut -match "--check-update" -and $rHelp.StdOut -match "--update" -and $rHelp.StdOut -match "--cleanup-legacy") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
+
+    $rCleanup = Invoke-Exe "--cleanup-legacy"
+    $cleanupJson = $rCleanup.StdOut | ConvertFrom-Json
+    Assert-True "CLI --cleanup-legacy returns valid JSON in skip-os mode" ($rCleanup.ExitCode -eq 0 -and $null -ne $cleanupJson -and @($cleanupJson.removedHkcuMenus).Count -eq 0 -and @($cleanupJson.removedTasks).Count -eq 0) "exit=$($rCleanup.ExitCode) out=$($rCleanup.StdOut)"
 
     $seedCfg = @{
         Source = 2
@@ -101,7 +113,8 @@ try {
     $rStatus = Invoke-Exe "--status"
     $status = $rStatus.StdOut | ConvertFrom-Json
     Assert-True "CLI --status valid JSON" ($rStatus.ExitCode -eq 0 -and $null -ne $status -and $status.wallpaperExists -eq $true) "exit=$($rStatus.ExitCode) raw=$($rStatus.StdOut)"
-    Assert-True "App name is BackPaint v1.0.0" ($status.appName -eq "BackPaint" -and $status.version -eq "1.0.0") "got $($status.appName) $($status.version)"
+    Assert-True "App name is BackPaint v$ExpectedVersion" ($status.appName -eq "BackPaint" -and $status.version -eq $ExpectedVersion) "got $($status.appName) $($status.version)"
+    Assert-True "Status exposes legacy cleanup arrays" ($null -ne $status.PSObject.Properties["legacyHkcuMenus"] -and $null -ne $status.PSObject.Properties["legacyHklmMenus"] -and $null -ne $status.PSObject.Properties["legacyTasks"]) "missing legacy fields"
     Assert-True "History tracks 03_blue.bmp" ($status.currentHistory.SourceLabel -eq "Local: 03_blue.bmp") "got $($status.currentHistory.SourceLabel)"
     Assert-True "Palette extracted" ($null -ne $status.currentHistory.DominantColors -and @($status.currentHistory.DominantColors).Count -ge 1) "got $($status.currentHistory.DominantColors)"
 

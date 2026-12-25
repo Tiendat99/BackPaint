@@ -10,8 +10,10 @@ fn main() {
         );
         res.set("InternalName", "BackPaint");
         res.set("OriginalFilename", "BackPaint.exe");
-        res.set("FileVersion", "1.0.0.0");
-        res.set("ProductVersion", "1.0.0.0");
+        let pkg_ver = env!("CARGO_PKG_VERSION");
+        let file_ver = format!("{pkg_ver}.0");
+        res.set("FileVersion", &file_ver);
+        res.set("ProductVersion", &file_ver);
         // Note: gpui already embeds the Windows Common-Controls v6 / DPI manifest.
         if let Err(err) = res.compile() {
             eprintln!("cargo:warning=winresource compile skipped: {err}");

@@ -1,6 +1,6 @@
-use crate::config::WallpaperSource;
+use crate::config::{APP_VERSION, WallpaperSource};
 use crate::ui::app::{NavPage, BackPaintApp};
-use crate::ui::components::{card, page_header, section_title};
+use crate::ui::components::{badge, card, page_header, section_title};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::Input;
@@ -8,7 +8,8 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::slider::Slider;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 const INTERVALS: [(i32, &str); 6] = [
@@ -257,6 +258,89 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .child(slider_row(format!("Tối viền góc: {vig_pct:.0}%"), Slider::new(&app.vignette_slider), cx)),
                 ),
         )
+        // Self-update card
+        .child({
+            let avail = app.available_update.clone();
+            let checking = app.update_checking;
+            let installing = app.update_installing;
+            let status_text = app
+                .update_status
+                .clone()
+                .unwrap_or_else(|| format!("Phiên bản hiện tại: v{APP_VERSION}"));
+            card(cx).child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .items_center()
+                                    .child(section_title("Cập nhật ứng dụng", cx))
+                                    .child(badge(format!("v{APP_VERSION}"), cx)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if avail.is_some() {
+                                        cx.theme().primary
+                                    } else {
+                                        cx.theme().muted_foreground
+                                    })
+                                    .child(status_text),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .when_some(avail, |el, info| {
+                                let size_str = crate::updater::format_bytes(info.asset_size);
+                                el.child(
+                                    Button::new("btn_update_notes")
+                                        .outline()
+                                        .small()
+                                        .label("Ghi chú")
+                                        .on_click(cx.listener(|this, _, _, _| {
+                                            this.open_releases_page();
+                                        })),
+                                )
+                                .child(
+                                    Button::new("btn_update_install")
+                                        .primary()
+                                        .small()
+                                        .label(if installing {
+                                            "Đang cập nhật...".to_string()
+                                        } else {
+                                            format!("Cập nhật v{} ({size_str})", info.version)
+                                        })
+                                        .disabled(installing || checking)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.install_update(cx);
+                                        })),
+                                )
+                            })
+                            .child(
+                                Button::new("btn_check_update")
+                                    .outline()
+                                    .small()
+                                    .label(if checking {
+                                        "Đang kiểm tra..."
+                                    } else {
+                                        "Kiểm tra cập nhật"
+                                    })
+                                    .disabled(checking || installing)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.check_for_updates(cx);
+                                    })),
+                            ),
+                    ),
+            )
+        })
         // Link to hidden Advanced menu
         .child(
             div()

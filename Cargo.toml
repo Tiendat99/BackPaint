@@ -1,6 +1,6 @@
 [package]
 name = "backpaint"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2024"
 description = "BackPaint — lightweight Rust + GPUI desktop & lock screen wallpaper manager"
 
@@ -21,6 +21,10 @@ thiserror = "2"
 # HTTP client (native-tls = Windows SChannel, zero CMake/NASM deps, uses OS proxy & certs)
 reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls", "charset", "system-proxy"] }
 urlencoding = "2"
+
+# Self-updater (zip extraction + SHA-256 verification, pure Rust)
+zip = { version = "2", default-features = false, features = ["deflate"] }
+sha2 = "0.10"
 
 # Image processing (pure Rust formats; AVIF/HEIF decoded via Windows WIC fallback)
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "gif", "tiff", "rayon"] }

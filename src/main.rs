@@ -9,6 +9,7 @@ mod logger;
 mod os;
 mod sources;
 mod ui;
+mod updater;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

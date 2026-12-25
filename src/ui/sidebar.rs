@@ -1,4 +1,4 @@
-use crate::config::APP_NAME;
+use crate::config::{APP_NAME, APP_VERSION};
 use crate::ui::app::{NavPage, BackPaintApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -52,11 +52,21 @@ pub fn render(app: &BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoEl
                         .child(IconName::Sparkles),
                 )
                 .child(
-                    div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(cx.theme().foreground)
-                        .child(APP_NAME),
+                    v_flex()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(cx.theme().foreground)
+                                .child(APP_NAME),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(format!("v{APP_VERSION}")),
+                        ),
                 ),
         )
         .child(
@@ -101,6 +111,19 @@ pub fn render(app: &BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoEl
                 .pt_3()
                 .border_t_1()
                 .border_color(cx.theme().sidebar_border)
+                .when_some(app.available_update.clone(), |el, upd| {
+                    el.child(
+                        Button::new("sidebar_update_available")
+                            .outline()
+                            .small()
+                            .w_full()
+                            .icon(IconName::ArrowRight)
+                            .label(format!("Bản mới v{}", upd.version))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.navigate(NavPage::Settings, cx);
+                            })),
+                    )
+                })
                 .child(
                     div()
                         .px_2p5()

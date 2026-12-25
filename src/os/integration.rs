@@ -3,8 +3,46 @@ use std::path::PathBuf;
 use std::process::Command;
 
 pub const MENU_SUBKEY: &str = r"Software\Classes\DesktopBackground\Shell\BackPaint";
-pub const LEGACY_HKLM_KEY: &str = r"SOFTWARE\Classes\DesktopBackground\Shell\ChangeWallpaper";
+pub const LEGACY_MENU_KEYS: &[&str] = &[
+    "ChangeWallpaper",
+    "Wallcraft",
+    "WallpaperChanger",
+    "AutoWallpaper",
+];
+pub const LEGACY_TASK_NAMES: &[&str] = &[
+    "AutoWallpaper",
+    "Wallcraft",
+    "WallpaperChanger",
+    "ChangeWallpaper",
+];
 pub const TASK_NAME: &str = "BackPaint";
+
+const LEGACY_SIGNATURES: &[&str] = &[
+    "wallcraft",
+    "wallpaperchanger",
+    "changewallpaper",
+    "autowallpaper",
+    "backpaint",
+];
+
+#[derive(Debug, Clone, Default, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyCleanupReport {
+    pub removed_hkcu_menus: Vec<String>,
+    pub removed_tasks: Vec<String>,
+    pub remaining_hklm_menus: Vec<String>,
+    pub remaining_tasks: Vec<String>,
+}
+
+impl LegacyCleanupReport {
+    pub fn removed_any(&self) -> bool {
+        !self.removed_hkcu_menus.is_empty() || !self.removed_tasks.is_empty()
+    }
+
+    pub fn has_remaining(&self) -> bool {
+        !self.remaining_hklm_menus.is_empty() || !self.remaining_tasks.is_empty()
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct TaskInfo {
@@ -28,8 +66,137 @@ pub fn get_menu_command_hkcu() -> String {
     read_reg_default_sz(true, &format!(r"{MENU_SUBKEY}\command"))
 }
 
+#[allow(dead_code)]
 pub fn get_menu_command_hklm() -> String {
-    read_reg_default_sz(false, &format!(r"{LEGACY_HKLM_KEY}\command"))
+    read_reg_default_sz(
+        false,
+        r"SOFTWARE\Classes\DesktopBackground\Shell\ChangeWallpaper\command",
+    )
+}
+
+pub fn is_legacy_menu_command(key_name: &str, command: &str) -> bool {
+    if key_name.eq_ignore_ascii_case("BackPaint") {
+        return false;
+    }
+    let is_known_key = LEGACY_MENU_KEYS
+        .iter()
+        .any(|k| k.eq_ignore_ascii_case(key_name));
+    if !is_known_key {
+        return false;
+    }
+    let lower_cmd = command.trim().to_ascii_lowercase();
+    if lower_cmd.is_empty() {
+        return true;
+    }
+    LEGACY_SIGNATURES.iter().any(|sig| lower_cmd.contains(sig))
+}
+
+pub fn is_legacy_task_xml(task_name: &str, xml: &str) -> bool {
+    let clean_name = task_name.trim_start_matches('\\');
+    if clean_name.eq_ignore_ascii_case(TASK_NAME) {
+        return false;
+    }
+    let lower_xml = xml.to_ascii_lowercase();
+    if !lower_xml.contains("<task") {
+        return false;
+    }
+    let cmd = extract_xml_tag(xml, "Command").to_ascii_lowercase();
+    let desc = extract_xml_tag(xml, "Description").to_ascii_lowercase();
+    LEGACY_SIGNATURES
+        .iter()
+        .any(|sig| cmd.contains(sig) || desc.contains(sig))
+}
+
+#[cfg(target_os = "windows")]
+fn find_legacy_menus_in_root(hkcu: bool) -> Vec<String> {
+    let base = if hkcu {
+        r"Software\Classes\DesktopBackground\Shell"
+    } else {
+        r"SOFTWARE\Classes\DesktopBackground\Shell"
+    };
+    let mut found = Vec::new();
+    for key in LEGACY_MENU_KEYS {
+        let key_path = format!(r"{base}\{key}");
+        if !reg_key_exists(hkcu, &key_path) {
+            continue;
+        }
+        let cmd = read_reg_default_sz(hkcu, &format!(r"{key_path}\command"));
+        if is_legacy_menu_command(key, &cmd) {
+            found.push((*key).to_string());
+        }
+    }
+    found
+}
+
+#[cfg(not(target_os = "windows"))]
+fn find_legacy_menus_in_root(_hkcu: bool) -> Vec<String> {
+    Vec::new()
+}
+
+pub fn find_legacy_hkcu_menus() -> Vec<String> {
+    find_legacy_menus_in_root(true)
+}
+
+pub fn find_legacy_hklm_menus() -> Vec<String> {
+    find_legacy_menus_in_root(false)
+}
+
+pub fn find_legacy_tasks() -> Vec<String> {
+    let mut found = Vec::new();
+    for name in LEGACY_TASK_NAMES {
+        let xml = run_hidden_capture("schtasks.exe", &["/Query", "/TN", name, "/XML"]);
+        if is_legacy_task_xml(name, &xml) {
+            found.push((*name).to_string());
+        }
+    }
+    found
+}
+
+/// Automatically removes legacy right-click menus (HKCU) and scheduled tasks
+/// that do not require UAC elevation. Never deletes current BackPaint entries.
+#[cfg(target_os = "windows")]
+pub fn cleanup_legacy_non_elevated() -> LegacyCleanupReport {
+    let mut report = LegacyCleanupReport::default();
+    if crate::logger::should_skip_os() {
+        return report;
+    }
+
+    for key in find_legacy_hkcu_menus() {
+        let full = format!(r"HKCU\Software\Classes\DesktopBackground\Shell\{key}");
+        let ok = Command::new("reg.exe")
+            .args(["delete", &full, "/f"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            crate::logger::info(&format!("Đã tự động dọn menu chuột phải cũ: {full}"));
+            report.removed_hkcu_menus.push(key);
+        }
+    }
+
+    for name in find_legacy_tasks() {
+        let ok = Command::new("schtasks.exe")
+            .args(["/Delete", "/TN", &name, "/F"])
+            .creation_flags(0x0800_0000)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            crate::logger::info(&format!("Đã tự động dọn tác vụ lịch cũ: \\{name}"));
+            report.removed_tasks.push(name);
+        } else {
+            report.remaining_tasks.push(name);
+        }
+    }
+
+    report.remaining_hklm_menus = find_legacy_hklm_menus();
+    report
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn cleanup_legacy_non_elevated() -> LegacyCleanupReport {
+    LegacyCleanupReport::default()
 }
 
 pub fn is_menu_pointing_to_self() -> bool {
@@ -92,6 +259,8 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
         set_reg_sz(hcmd, None, &cmd);
         let _ = RegCloseKey(hcmd);
     }
+    // Automatically clean up stale HKCU context menu entries from older versions.
+    let _ = cleanup_legacy_non_elevated();
     Ok(())
 }
 
@@ -116,18 +285,39 @@ pub fn remove_menu_hkcu() -> Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-pub fn remove_menu_hklm_elevated() -> Result<String> {
-    let args = format!(r#"delete "HKLM\{LEGACY_HKLM_KEY}" /f"#);
-    let code = run_elevated("reg.exe", &args)?;
+pub fn cleanup_legacy_elevated() -> Result<String> {
+    let hklm_keys = find_legacy_hklm_menus();
+    let tasks = find_legacy_tasks();
+    if hklm_keys.is_empty() && tasks.is_empty() {
+        return Ok("Không còn mục cũ nào cần dọn dẹp.".to_string());
+    }
+
+    let mut commands = Vec::new();
+    for key in &hklm_keys {
+        commands.push(format!(
+            r#"reg.exe delete "HKLM\SOFTWARE\Classes\DesktopBackground\Shell\{key}" /f"#
+        ));
+    }
+    for task in &tasks {
+        commands.push(format!(r#"schtasks.exe /Delete /TN "{task}" /F"#));
+    }
+
+    let joined = commands.join(" & ");
+    let args = format!("/C {joined}");
+    let code = run_elevated("cmd.exe", &args)?;
     if code == 0 {
-        Ok("Đã dọn menu HKLM cũ thành công.".to_string())
+        crate::logger::info(&format!(
+            "Đã dọn mục cũ bằng quyền Admin (HKLM: {:?}, Tasks: {:?}).",
+            hklm_keys, tasks
+        ));
+        Ok("Đã dọn dẹp sạch các mục menu và tác vụ lịch cũ.".to_string())
     } else {
-        Err(anyhow!("reg.exe thoát với mã lỗi {code}"))
+        Err(anyhow!("Dọn dẹp thoát với mã lỗi {code}"))
     }
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn remove_menu_hklm_elevated() -> Result<String> {
+pub fn cleanup_legacy_elevated() -> Result<String> {
     Err(anyhow!("Chỉ hỗ trợ trên Windows"))
 }
 
@@ -231,6 +421,9 @@ pub fn install_or_update_task(interval_minutes: i32, logon_delay_seconds: i32) -
         "/F",
     ]);
     let _ = std::fs::remove_file(&tmp);
+    if res.is_ok() {
+        let _ = cleanup_legacy_non_elevated();
+    }
     res
 }
 
@@ -352,6 +545,30 @@ unsafe fn set_reg_sz(hkey: windows::Win32::System::Registry::HKEY, name: Option<
 }
 
 #[cfg(target_os = "windows")]
+fn reg_key_exists(hkcu: bool, subkey: &str) -> bool {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
+    };
+    use windows::core::PCWSTR;
+
+    let root = if hkcu {
+        HKEY_CURRENT_USER
+    } else {
+        HKEY_LOCAL_MACHINE
+    };
+    let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey).is_ok() {
+            let _ = RegCloseKey(hkey);
+            true
+        } else {
+            false
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn read_reg_default_sz(hkcu: bool, subkey: &str) -> String {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
@@ -433,5 +650,25 @@ mod tests {
         let xml = "<Task><COMMAND>\"E:\\App\\BackPaint.exe\"</COMMAND><Arguments>--next</Arguments></Task>";
         assert_eq!(extract_xml_tag(xml, "Command"), "\"E:\\App\\BackPaint.exe\"");
         assert_eq!(extract_xml_tag(xml, "Arguments"), "--next");
+    }
+
+    #[test]
+    fn detects_legacy_menus_safely() {
+        assert!(is_legacy_menu_command("ChangeWallpaper", r#""E:\App\Wallcraft.exe" --next"#));
+        assert!(is_legacy_menu_command("Wallcraft", r#""E:\App\Wallcraft.exe" --next"#));
+        assert!(is_legacy_menu_command("WallpaperChanger", ""));
+        assert!(!is_legacy_menu_command("BackPaint", r#""E:\App\BackPaint.exe" --next"#));
+        assert!(!is_legacy_menu_command("SomeOtherApp", r#""C:\Tools\other.exe""#));
+        assert!(!is_legacy_menu_command("ChangeWallpaper", r#""C:\Tools\unrelated.exe""#));
+    }
+
+    #[test]
+    fn detects_legacy_tasks_safely() {
+        let legacy_xml = r#"<Task><RegistrationInfo><Description>Tu dong doi hinh nen bang WallpaperChanger</Description></RegistrationInfo><Actions><Exec><Command>"E:\App\WallpaperChanger.exe"</Command></Exec></Actions></Task>"#;
+        assert!(is_legacy_task_xml("AutoWallpaper", legacy_xml));
+        assert!(!is_legacy_task_xml("BackPaint", legacy_xml));
+
+        let unrelated_xml = r#"<Task><RegistrationInfo><Description>Backup script</Description></RegistrationInfo><Actions><Exec><Command>"C:\Tools\backup.exe"</Command></Exec></Actions></Task>"#;
+        assert!(!is_legacy_task_xml("AutoWallpaper", unrelated_xml));
     }
 }

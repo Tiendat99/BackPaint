@@ -7,6 +7,7 @@ use crate::os::tray::{TrayAction, TrayController};
 use crate::os::{desktop, guards, integration, theme as os_theme};
 use crate::sources::{self, BrowseItem};
 use crate::ui::{apply_theme_mode, sidebar, views};
+use crate::updater::{self, UpdateCheckResult, UpdateInfo};
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -69,6 +70,9 @@ pub enum WorkerEvent {
     ExploreLoaded(ExploreSource, Result<Vec<BrowseItem>, String>),
     ThumbnailReady(String, PathBuf),
     IntegrationRefreshed(IntegrationSnapshot),
+    LegacyCleaned(integration::LegacyCleanupReport),
+    UpdateChecked(Result<UpdateCheckResult, String>, bool),
+    UpdateInstalled(Result<String, String>),
 }
 
 #[derive(Debug, Clone, Default)]
@@ -76,6 +80,7 @@ pub struct IntegrationSnapshot {
     pub menu_exists: bool,
     pub menu_matches: bool,
     pub legacy_menu_exists: bool,
+    pub legacy_items_summary: Vec<String>,
     pub task_exists: bool,
     pub task_matches: bool,
     pub task_disallow_battery: bool,
@@ -84,10 +89,26 @@ pub struct IntegrationSnapshot {
 impl IntegrationSnapshot {
     pub fn query() -> Self {
         let task = integration::get_task_info();
+        let legacy_hkcu = integration::find_legacy_hkcu_menus();
+        let legacy_hklm = integration::find_legacy_hklm_menus();
+        let legacy_tasks = integration::find_legacy_tasks();
+        let mut legacy_items_summary = Vec::new();
+        for k in &legacy_hkcu {
+            legacy_items_summary.push(format!("Menu cũ: {k}"));
+        }
+        for k in &legacy_hklm {
+            legacy_items_summary.push(format!("Menu cũ (Admin): {k}"));
+        }
+        for t in &legacy_tasks {
+            legacy_items_summary.push(format!("Tác vụ lịch cũ: \\{t}"));
+        }
         Self {
             menu_exists: !integration::get_menu_command_hkcu().is_empty(),
             menu_matches: integration::is_menu_pointing_to_self(),
-            legacy_menu_exists: !integration::get_menu_command_hklm().is_empty(),
+            legacy_menu_exists: !legacy_hkcu.is_empty()
+                || !legacy_hklm.is_empty()
+                || !legacy_tasks.is_empty(),
+            legacy_items_summary,
             task_exists: task.exists,
             task_matches: integration::is_task_pointing_to_self(&task),
             task_disallow_battery: task.disallow_on_batteries,
@@ -97,8 +118,17 @@ impl IntegrationSnapshot {
 
 pub fn friendly_error(raw: &str) -> String {
     let lower = raw.to_ascii_lowercase();
-    if lower.contains("khóa truy cập") || lower.contains("unsplash") {
-        return "Nguồn Unsplash cần khóa truy cập riêng trong Cài đặt → Nâng cao.".to_string();
+    if lower.contains("dns")
+        || lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("connect")
+        || lower.contains("network")
+    {
+        return "Không thể kết nối mạng. Vui lòng kiểm tra Internet và thử lại.".to_string();
+    }
+    if lower.contains("khóa truy cập") || lower.contains("cần khóa truy cập riêng") {
+        return "Nguồn Unsplash cần khóa truy cập riêng trong Cài đặt → Tùy chọn nâng cao."
+            .to_string();
     }
     if lower.contains("thư mục ảnh không tồn tại") {
         return "Thư mục ảnh đã chọn không tồn tại. Hãy chọn lại trong Cài đặt.".to_string();
@@ -187,6 +217,12 @@ pub struct BackPaintApp {
 
     // OS integration snapshot
     pub integration: IntegrationSnapshot,
+
+    // Self-updater state
+    pub update_checking: bool,
+    pub update_installing: bool,
+    pub available_update: Option<UpdateInfo>,
+    pub update_status: Option<String>,
 
     // Background communication & subscriptions
     tx: Sender<WorkerEvent>,
@@ -333,6 +369,10 @@ impl BackPaintApp {
             vignette_slider,
 
             integration: IntegrationSnapshot::default(),
+            update_checking: false,
+            update_installing: false,
+            available_update: None,
+            update_status: None,
             tx,
             rx,
             tray,
@@ -342,7 +382,7 @@ impl BackPaintApp {
         };
 
         app.reload_library_state();
-        app.spawn_integration_refresh();
+        app.spawn_startup_maintenance();
         app.start_poll_loop(cx);
         app
     }
@@ -405,6 +445,71 @@ impl BackPaintApp {
                 }
                 WorkerEvent::IntegrationRefreshed(snap) => {
                     self.integration = snap;
+                }
+                WorkerEvent::LegacyCleaned(report) => {
+                    if report.removed_any() {
+                        let count = report.removed_hkcu_menus.len() + report.removed_tasks.len();
+                        self.status_is_error = false;
+                        self.status_message = format!(
+                            "Đã tự động dọn {count} mục menu/tác vụ lịch của phiên bản cũ."
+                        );
+                    }
+                    self.spawn_integration_refresh();
+                }
+                WorkerEvent::UpdateChecked(result, silent) => {
+                    self.update_checking = false;
+                    match result {
+                        Ok(check) => {
+                            if check.has_update {
+                                let ver = check.latest_version.clone();
+                                self.available_update = check.update;
+                                self.update_status = Some(format!("Đã có phiên bản mới v{ver}"));
+                                if !silent {
+                                    self.status_is_error = false;
+                                    self.status_message = format!(
+                                        "Phát hiện phiên bản mới v{ver}. Mở Cài đặt để cập nhật."
+                                    );
+                                }
+                            } else {
+                                self.available_update = None;
+                                self.update_status = Some(format!(
+                                    "Đang dùng bản mới nhất (v{})",
+                                    crate::config::APP_VERSION
+                                ));
+                                if !silent {
+                                    self.status_is_error = false;
+                                    self.status_message = format!(
+                                        "Bạn đang dùng phiên bản mới nhất (v{}).",
+                                        crate::config::APP_VERSION
+                                    );
+                                }
+                            }
+                        }
+                        Err(e) => {
+                            if !silent {
+                                self.update_status = Some(e.clone());
+                                self.status_is_error = true;
+                                self.status_message = e;
+                            }
+                        }
+                    }
+                }
+                WorkerEvent::UpdateInstalled(result) => {
+                    self.update_installing = false;
+                    match result {
+                        Ok(ver) => {
+                            self.status_is_error = false;
+                            self.status_message =
+                                format!("Đã cập nhật lên v{ver}. Đang khởi động lại...");
+                            cx.quit();
+                            return;
+                        }
+                        Err(e) => {
+                            self.update_status = Some(e.clone());
+                            self.status_is_error = true;
+                            self.status_message = e;
+                        }
+                    }
                 }
             }
         }
@@ -744,6 +849,82 @@ impl BackPaintApp {
         });
     }
 
+    /// Runs non-blocking startup tasks: removes leftover `.old` binaries from updates,
+    /// cleans legacy HKCU menus / non-elevated scheduled tasks, refreshes OS snapshot,
+    /// and silently checks GitHub for a newer release.
+    fn spawn_startup_maintenance(&self) {
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            updater::cleanup_old_binary();
+            let report = integration::cleanup_legacy_non_elevated();
+            if report.removed_any() {
+                let _ = tx.send(WorkerEvent::LegacyCleaned(report));
+            } else {
+                let snap = IntegrationSnapshot::query();
+                let _ = tx.send(WorkerEvent::IntegrationRefreshed(snap));
+            }
+            // Silent background update check after a brief pause so startup stays snappy.
+            std::thread::sleep(Duration::from_secs(2));
+            let res = updater::check_for_update().map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::UpdateChecked(res, true));
+        });
+    }
+
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        if self.update_checking || self.update_installing {
+            return;
+        }
+        self.update_checking = true;
+        self.update_status = Some("Đang kiểm tra bản cập nhật...".to_string());
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = updater::check_for_update().map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::UpdateChecked(res, false));
+        });
+        cx.notify();
+    }
+
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        if self.update_installing {
+            return;
+        }
+        let Some(info) = self.available_update.clone() else {
+            return;
+        };
+        self.update_installing = true;
+        self.status_is_error = false;
+        self.status_message = format!("Đang tải bản cập nhật v{}...", info.version);
+        self.update_status = Some(format!("Đang tải và xác thực v{}...", info.version));
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let target_exe = integration::exe_path();
+            let res = updater::download_and_stage(&info, &target_exe)
+                .and_then(|staged| updater::apply_staged_update(&staged, &target_exe, true))
+                .map(|()| info.version)
+                .map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::UpdateInstalled(res));
+        });
+        cx.notify();
+    }
+
+    pub fn open_releases_page(&self) {
+        let url = self
+            .available_update
+            .as_ref()
+            .map(|u| u.html_url.clone())
+            .unwrap_or_else(updater::releases_page_url);
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("cmd.exe")
+                .args(["/C", "start", "", &url])
+                .creation_flags(0x0800_0000)
+                .spawn();
+        }
+        #[cfg(not(target_os = "windows"))]
+        let _ = url;
+    }
+
     pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
         self.dark_mode = !self.dark_mode;
         apply_theme_mode(self.dark_mode, cx);
@@ -769,8 +950,16 @@ impl BackPaintApp {
     pub fn open_current_in_explorer(&self) {
         let path = logger::wallpaper_path();
         if path.exists() {
+            #[cfg(target_os = "windows")]
+            {
+                use std::os::windows::process::CommandExt;
+                let _ = std::process::Command::new("explorer.exe")
+                    .raw_arg(format!("/select,\"{}\"", path.display()))
+                    .spawn();
+            }
+            #[cfg(not(target_os = "windows"))]
             let _ = std::process::Command::new("explorer.exe")
-                .arg(format!("/select,\"{}\"", path.display()))
+                .arg(format!("/select,{}", path.display()))
                 .spawn();
         }
     }
@@ -780,10 +969,14 @@ impl BackPaintApp {
         let _ = std::process::Command::new("explorer.exe").arg(dir).spawn();
     }
 
-    pub fn open_log_file(&self) {
+    pub fn open_log_file(&mut self, cx: &mut Context<Self>) {
         let log = logger::log_path();
         if log.exists() {
             let _ = std::process::Command::new("notepad.exe").arg(log).spawn();
+        } else {
+            self.status_is_error = false;
+            self.status_message = "Chưa có nhật ký hoạt động.".to_string();
+            cx.notify();
         }
     }
 

@@ -32,6 +32,9 @@ struct StatusPayload {
     menu_registered: bool,
     menu_matches_self: bool,
     menu_legacy_found: bool,
+    legacy_hkcu_menus: Vec<String>,
+    legacy_hklm_menus: Vec<String>,
+    legacy_tasks: Vec<String>,
     task_exists: bool,
     task_matches_self: bool,
     task_interval: String,
@@ -108,6 +111,11 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
             let wp = logger::wallpaper_path();
             let monitors = desktop::list_monitors();
             let menu_cmd = integration::get_menu_command_hkcu();
+            let legacy_hkcu_menus = integration::find_legacy_hkcu_menus();
+            let legacy_hklm_menus = integration::find_legacy_hklm_menus();
+            let legacy_tasks = integration::find_legacy_tasks();
+            let menu_legacy_found =
+                !legacy_hkcu_menus.is_empty() || !legacy_hklm_menus.is_empty();
             let payload = StatusPayload {
                 app_name: APP_NAME,
                 version: APP_VERSION,
@@ -130,7 +138,10 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
                 current_history: history::get_current(),
                 menu_registered: !menu_cmd.is_empty(),
                 menu_matches_self: integration::is_menu_pointing_to_self(),
-                menu_legacy_found: !integration::get_menu_command_hklm().is_empty(),
+                menu_legacy_found,
+                legacy_hkcu_menus,
+                legacy_hklm_menus,
+                legacy_tasks,
                 task_exists: task.exists,
                 task_matches_self: integration::is_task_pointing_to_self(&task),
                 task_interval: task.interval,
@@ -159,6 +170,57 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
             write_stdout_line("Đã gỡ BackPaint khỏi menu chuột phải màn hình nền.");
             Some(0)
         }
+        "--cleanup-legacy" => {
+            let report = integration::cleanup_legacy_non_elevated();
+            let json = serde_json::to_string(&report).unwrap_or_else(|_| "{}".to_string());
+            write_stdout_line(&json);
+            Some(0)
+        }
+        "--check-update" => match crate::updater::check_for_update() {
+            Ok(res) => {
+                let json = serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_string());
+                write_stdout_line(&json);
+                Some(0)
+            }
+            Err(e) => {
+                write_stdout_line(&format!("Lỗi kiểm tra cập nhật: {e}"));
+                Some(1)
+            }
+        },
+        "--update" => match crate::updater::check_for_update() {
+            Ok(res) if !res.has_update => {
+                write_stdout_line(&format!(
+                    "{APP_NAME} đang ở phiên bản mới nhất (v{APP_VERSION})."
+                ));
+                Some(0)
+            }
+            Ok(res) => {
+                let Some(info) = res.update else {
+                    write_stdout_line("Không tìm thấy thông tin bản cập nhật.");
+                    return Some(1);
+                };
+                let target_exe = integration::exe_path();
+                match crate::updater::download_and_stage(&info, &target_exe)
+                    .and_then(|staged| crate::updater::apply_staged_update(&staged, &target_exe, false))
+                {
+                    Ok(()) => {
+                        write_stdout_line(&format!(
+                            "Đã cập nhật {APP_NAME} lên v{}. Hãy mở lại ứng dụng.",
+                            info.version
+                        ));
+                        Some(0)
+                    }
+                    Err(e) => {
+                        write_stdout_line(&format!("Cập nhật thất bại: {e}"));
+                        Some(1)
+                    }
+                }
+            }
+            Err(e) => {
+                write_stdout_line(&format!("Lỗi kiểm tra cập nhật: {e}"));
+                Some(1)
+            }
+        },
         "--help" | "-h" | "/?" => {
             let help = format!(
                 "{APP_NAME} v{APP_VERSION}\r\n\
@@ -170,6 +232,9 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
                  --forward            : Tiến tới ảnh tiếp theo\r\n\
                  --apply <file>       : Đặt một ảnh bất kỳ làm hình nền\r\n\
                  --status             : Xuất trạng thái hiện tại (JSON)\r\n\
+                 --check-update       : Kiểm tra phiên bản mới từ GitHub (JSON)\r\n\
+                 --update             : Tự động tải và cập nhật bản mới nhất\r\n\
+                 --cleanup-legacy     : Dọn dẹp menu chuột phải và tác vụ lịch cũ (JSON)\r\n\
                  --install-menu       : Thêm vào menu chuột phải màn hình nền\r\n\
                  --remove-menu        : Gỡ khỏi menu chuột phải màn hình nền"
             );
