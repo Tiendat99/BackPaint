@@ -1,0 +1,181 @@
+use crate::config::{APP_NAME, APP_VERSION, AppConfig};
+use crate::engine;
+use crate::history;
+use crate::logger;
+use crate::os::{desktop, integration};
+use serde::Serialize;
+use std::io::Write;
+use std::path::Path;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatusPayload {
+    app_name: &'static str,
+    version: &'static str,
+    exe_path: String,
+    config_path: String,
+    wallpaper_path: String,
+    wallpaper_exists: bool,
+    source: String,
+    resolution: String,
+    fit_style: String,
+    monitor_mode: String,
+    monitor_count: usize,
+    set_lock_screen: bool,
+    wallhaven_ratio: String,
+    fallback_to_local: bool,
+    interval_minutes: i32,
+    logon_delay_seconds: i32,
+    can_step_back: bool,
+    can_step_forward: bool,
+    current_history: Option<history::HistoryEntry>,
+    menu_registered: bool,
+    menu_matches_self: bool,
+    menu_legacy_found: bool,
+    task_exists: bool,
+    task_matches_self: bool,
+    task_interval: String,
+    task_delay: String,
+    task_disallow_on_batteries: bool,
+}
+
+fn write_stdout_line(text: &str) {
+    #[cfg(target_os = "windows")]
+    unsafe {
+        use windows::Win32::System::Console::{
+            ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
+        };
+        let std_out = GetStdHandle(STD_OUTPUT_HANDLE);
+        if std_out.is_err() || std_out.unwrap().is_invalid() {
+            let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+        }
+    }
+    let mut out = std::io::stdout();
+    let _ = out.write_all(text.as_bytes());
+    let _ = out.write_all(b"\r\n");
+    let _ = out.flush();
+}
+
+pub fn handle_args(args: &[String]) -> Option<i32> {
+    if args.is_empty() {
+        return None;
+    }
+    let cmd = args[0].trim().to_ascii_lowercase();
+    let force = args
+        .iter()
+        .any(|a| a.eq_ignore_ascii_case("--force") || a.eq_ignore_ascii_case("/force"));
+
+    match cmd.as_str() {
+        "--next" | "/next" | "--silent" | "/silent" => {
+            let mut cfg = AppConfig::load();
+            let res = engine::apply_next(&mut cfg, force);
+            if !res.success {
+                write_stdout_line(&res.message);
+            }
+            Some(if res.success { 0 } else { 1 })
+        }
+        "--prev" | "/prev" => {
+            let cfg = AppConfig::load();
+            let res = engine::apply_previous(&cfg);
+            if !res.success {
+                write_stdout_line(&res.message);
+            }
+            Some(if res.success { 0 } else { 1 })
+        }
+        "--forward" | "/forward" => {
+            let cfg = AppConfig::load();
+            let res = engine::apply_forward(&cfg);
+            if !res.success {
+                write_stdout_line(&res.message);
+            }
+            Some(if res.success { 0 } else { 1 })
+        }
+        "--apply" | "/apply" => {
+            let Some(path_str) = args.get(1) else {
+                write_stdout_line("Thiếu đường dẫn ảnh cho --apply <đường-dẫn>");
+                return Some(1);
+            };
+            let cfg = AppConfig::load();
+            let res = engine::apply_local_file(&cfg, Path::new(path_str), None);
+            if !res.success {
+                write_stdout_line(&res.message);
+            }
+            Some(if res.success { 0 } else { 1 })
+        }
+        "--status" | "/status" => {
+            let cfg = AppConfig::load();
+            let task = integration::get_task_info();
+            let wp = logger::wallpaper_path();
+            let monitors = desktop::list_monitors();
+            let menu_cmd = integration::get_menu_command_hkcu();
+            let payload = StatusPayload {
+                app_name: APP_NAME,
+                version: APP_VERSION,
+                exe_path: integration::exe_path_str(),
+                config_path: logger::config_path().to_string_lossy().to_string(),
+                wallpaper_path: wp.to_string_lossy().to_string(),
+                wallpaper_exists: wp.exists(),
+                source: cfg.source_enum().name().to_string(),
+                resolution: cfg.resolution.clone(),
+                fit_style: cfg.fit_style.clone(),
+                monitor_mode: cfg.monitor_mode.clone(),
+                monitor_count: monitors.len(),
+                set_lock_screen: cfg.set_lock_screen,
+                wallhaven_ratio: cfg.wallhaven_ratio.clone(),
+                fallback_to_local: cfg.fallback_to_local,
+                interval_minutes: cfg.interval_minutes,
+                logon_delay_seconds: cfg.logon_delay_seconds,
+                can_step_back: history::can_step_back(),
+                can_step_forward: history::can_step_forward(),
+                current_history: history::get_current(),
+                menu_registered: !menu_cmd.is_empty(),
+                menu_matches_self: integration::is_menu_pointing_to_self(),
+                menu_legacy_found: !integration::get_menu_command_hklm().is_empty(),
+                task_exists: task.exists,
+                task_matches_self: integration::is_task_pointing_to_self(&task),
+                task_interval: task.interval,
+                task_delay: task.delay,
+                task_disallow_on_batteries: task.disallow_on_batteries,
+            };
+            let json = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            write_stdout_line(&json);
+            Some(0)
+        }
+        "--install-menu" => {
+            let cfg = AppConfig::load();
+            match integration::install_menu_hkcu(&cfg.menu_label) {
+                Ok(()) => {
+                    write_stdout_line("Đã thêm Wallcraft vào menu chuột phải màn hình nền.");
+                    Some(0)
+                }
+                Err(e) => {
+                    write_stdout_line(&format!("Không thể thêm menu: {e}"));
+                    Some(1)
+                }
+            }
+        }
+        "--remove-menu" => {
+            let _ = integration::remove_menu_hkcu();
+            write_stdout_line("Đã gỡ Wallcraft khỏi menu chuột phải màn hình nền.");
+            Some(0)
+        }
+        "--help" | "-h" | "/?" => {
+            let help = format!(
+                "{APP_NAME} v{APP_VERSION}\r\n\
+                 \r\n\
+                 (không tham số)      : Mở ứng dụng {APP_NAME}\r\n\
+                 --next / --silent    : Đổi hình nền ngầm\r\n\
+                 --next --force       : Đổi hình nền ngay (bỏ qua tạm dừng)\r\n\
+                 --prev               : Quay lại ảnh trước\r\n\
+                 --forward            : Tiến tới ảnh tiếp theo\r\n\
+                 --apply <file>       : Đặt một ảnh bất kỳ làm hình nền\r\n\
+                 --status             : Xuất trạng thái hiện tại (JSON)\r\n\
+                 --install-menu       : Thêm vào menu chuột phải màn hình nền\r\n\
+                 --remove-menu        : Gỡ khỏi menu chuột phải màn hình nền"
+            );
+            write_stdout_line(&help);
+            Some(0)
+        }
+        _ => None,
+    }
+}

@@ -1,0 +1,41 @@
+pub mod app;
+pub mod components;
+pub mod sidebar;
+pub mod views;
+
+pub use app::WallcraftApp;
+
+use crate::config::APP_NAME;
+use gpui_kit::component::theme::{Theme, ThemeMode};
+use gpui_kit::*;
+
+pub fn apply_theme_mode(dark: bool, cx: &mut App) {
+    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    Theme::change(mode, None, cx);
+}
+
+pub fn run_app() {
+    gpui_kit::application()
+        .with_assets(gpui_kit::assets::AllAssets)
+        .run(|cx| {
+            gpui_kit::init(cx);
+            let options = WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                    None,
+                    size(px(1100.), px(700.)),
+                    cx,
+                ))),
+                window_min_size: Some(size(px(860.), px(560.))),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(APP_NAME.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            };
+            gpui_kit::open_window(options, cx, |window, cx| {
+                cx.new(|cx| WallcraftApp::new(window, cx))
+            })
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
+}

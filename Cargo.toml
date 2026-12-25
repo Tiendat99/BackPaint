@@ -1,0 +1,63 @@
+[package]
+name = "wallcraft"
+version = "3.0.0"
+edition = "2024"
+description = "Wallcraft — lightweight Rust + GPUI desktop & lock screen wallpaper manager"
+
+[[bin]]
+name = "Wallcraft"
+path = "src/main.rs"
+
+[dependencies]
+# UI: GPUI 0.3 + gpui-component 1.1 via gpui-kit facade
+gpui-kit = { version = "1.1.0", default-features = false, features = ["gpui-pre", "component", "assets"] }
+
+# Serialization & Error handling
+serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+anyhow = "1"
+thiserror = "2"
+
+# HTTP client (native-tls = Windows SChannel, zero CMake/NASM deps, uses OS proxy & certs)
+reqwest = { version = "0.13.5", default-features = false, features = ["blocking", "json", "native-tls", "charset", "system-proxy"] }
+urlencoding = "2"
+
+# Image processing (pure Rust formats; AVIF/HEIF decoded via Windows WIC fallback)
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "bmp", "webp", "gif", "tiff", "rayon"] }
+
+# Desktop integration & utilities
+tray-icon = "0.29.0"
+global-hotkey = "0.11.0"
+rfd = "0.18.0"
+single-instance = "0.3.3"
+chrono = { version = "0.4", features = ["serde"] }
+rand = "0.9"
+dirs = "6"
+uuid = { version = "1", features = ["v4"] }
+
+# Native Windows COM / WinRT / Registry / Power / Fullscreen / WIC
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_Imaging",
+    "Win32_System_Com",
+    "Win32_System_Console",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Storage",
+    "Storage_Streams",
+    "System_UserProfile",
+    "Foundation",
+] }
+
+[build-dependencies]
+winresource = "0.1"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = "symbols"

@@ -1,0 +1,120 @@
+use super::FetchedImage;
+use crate::config::AppConfig;
+use anyhow::{Context, Result, anyhow};
+use rand::seq::IndexedRandom;
+use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+const SUPPORTED_EXTS: &[&str] = &["jpg", "jpeg", "png", "bmp", "webp", "gif", "tiff", "tif", "avif"];
+
+pub fn is_supported_image(path: &Path) -> bool {
+    path.is_file()
+        && path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|ext| SUPPORTED_EXTS.contains(&ext.to_ascii_lowercase().as_str()))
+            .unwrap_or(false)
+}
+
+pub fn scan_folder(folder: &Path, recursive: bool) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    collect(folder, recursive, &mut out);
+    out.sort_by(|a, b| {
+        a.to_string_lossy()
+            .to_ascii_lowercase()
+            .cmp(&b.to_string_lossy().to_ascii_lowercase())
+    });
+    out
+}
+
+fn collect(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() && recursive {
+            collect(&path, true, out);
+        } else if is_supported_image(&path) {
+            out.push(path);
+        }
+    }
+}
+
+pub fn has_valid_local_folder(cfg: &AppConfig) -> bool {
+    let folder = cfg.local_folder.trim();
+    if folder.is_empty() {
+        return false;
+    }
+    let p = Path::new(folder);
+    p.exists() && p.is_dir() && !scan_folder(p, cfg.local_recursive).is_empty()
+}
+
+pub fn pick_and_read(
+    cfg: &mut AppConfig,
+    recent_keys: &HashSet<String>,
+    is_fallback: bool,
+) -> Result<FetchedImage> {
+    let folder = cfg.local_folder.trim();
+    if folder.is_empty() || !Path::new(folder).is_dir() {
+        return Err(anyhow!("Thư mục ảnh không tồn tại: {folder}"));
+    }
+
+    let files = scan_folder(Path::new(folder), cfg.local_recursive);
+    if files.is_empty() {
+        return Err(anyhow!(
+            "Không tìm thấy ảnh hợp lệ (.jpg/.png/.bmp/.webp/.gif/.tiff/.avif) trong: {folder}"
+        ));
+    }
+
+    let idx = if cfg.local_random {
+        let fresh: Vec<usize> = files
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !recent_keys.contains(&p.to_string_lossy().to_ascii_lowercase()))
+            .map(|(i, _)| i)
+            .collect();
+        let mut rng = rand::rng();
+        if !fresh.is_empty() {
+            *fresh.choose(&mut rng).unwrap_or(&0)
+        } else {
+            (0..files.len()).collect::<Vec<_>>().choose(&mut rng).copied().unwrap_or(0)
+        }
+    } else {
+        let next = cfg.last_local_index.saturating_add(1);
+        if next < 0 {
+            0
+        } else {
+            (next as usize) % files.len()
+        }
+    };
+
+    cfg.last_local_index = idx as i32;
+    let _ = cfg.save();
+
+    let path = &files[idx];
+    let bytes = fs::read(path).with_context(|| format!("Không đọc được file: {}", path.display()))?;
+    let file_name = path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("image");
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("jpg")
+        .to_ascii_lowercase();
+
+    Ok(FetchedImage {
+        bytes,
+        source_label: if is_fallback {
+            format!("Local fallback: {file_name}")
+        } else {
+            format!("Local: {file_name}")
+        },
+        source_key: path.to_string_lossy().to_string(),
+        source_url: String::new(),
+        copyright: String::new(),
+        ext_hint: ext,
+    })
+}
