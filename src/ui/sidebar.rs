@@ -1,5 +1,5 @@
 use crate::config::APP_NAME;
-use crate::ui::app::{NavPage, WallcraftApp};
+use crate::ui::app::{NavPage, BackPaintApp};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::theme::ActiveTheme as _;
@@ -7,7 +7,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render(app: &WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let mut nav_items: Vec<(NavPage, &'static str, IconName)> = vec![
         (NavPage::Home, "Trang chủ", IconName::Image),
         (NavPage::Explore, "Khám phá", IconName::Compass),

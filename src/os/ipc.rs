@@ -6,7 +6,7 @@ pub struct SingleInstanceGuard {
 }
 
 pub fn acquire_gui_lock() -> Option<SingleInstanceGuard> {
-    let instance = SingleInstance::new("Wallcraft_SingleInstance").ok()?;
+    let instance = SingleInstance::new("BackPaint_SingleInstance").ok()?;
     let is_primary = instance.is_single();
     Some(SingleInstanceGuard {
         _inner: instance,
@@ -28,7 +28,7 @@ impl ApplyMutex {
         use windows::core::w;
 
         unsafe {
-            let handle = CreateMutexW(None, true, w!(r"Local\Wallcraft_Apply_Mutex")).ok()?;
+            let handle = CreateMutexW(None, true, w!(r"Local\BackPaint_Apply_Mutex")).ok()?;
             if GetLastError() == ERROR_ALREADY_EXISTS {
                 let _ = windows::Win32::Foundation::CloseHandle(handle);
                 return None;

@@ -1,4 +1,4 @@
-use crate::ui::app::{ExploreSource, WallcraftApp};
+use crate::ui::app::{ExploreSource, BackPaintApp};
 use crate::ui::components::{card, page_header};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let active_src = app.explore_source;
     let loading = app.explore_loading;
     let error = app.explore_error.clone();

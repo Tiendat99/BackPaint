@@ -621,6 +621,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "backpaint"
+version = "3.0.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "dirs 6.0.0",
+ "global-hotkey",
+ "gpui-kit",
+ "image",
+ "rand 0.9.5",
+ "reqwest 0.13.5",
+ "rfd",
+ "serde",
+ "serde_json",
+ "single-instance",
+ "thiserror 2.0.24",
+ "tray-icon",
+ "urlencoding",
+ "uuid",
+ "windows 0.101.0",
+ "winresource",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.77"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7748,30 +7772,6 @@ checksum = "b42e295b7452c4604982280d8586001fcad9b8b201cac67bca9771e7a7475403"
 dependencies = [
  "same-file",
  "winapi-util",
-]
-
-[[package]]
-name = "wallcraft"
-version = "3.0.0"
-dependencies = [
- "anyhow",
- "chrono",
- "dirs 6.0.0",
- "global-hotkey",
- "gpui-kit",
- "image",
- "rand 0.9.5",
- "reqwest 0.13.5",
- "rfd",
- "serde",
- "serde_json",
- "single-instance",
- "thiserror 2.0.24",
- "tray-icon",
- "urlencoding",
- "uuid",
- "windows 0.101.0",
- "winresource",
 ]
 
 [[package]]

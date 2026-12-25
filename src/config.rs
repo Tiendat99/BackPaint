@@ -6,7 +6,7 @@ use std::io;
 use std::path::Path;
 use uuid::Uuid;
 
-pub const APP_NAME: &str = "Wallcraft";
+pub const APP_NAME: &str = "BackPaint";
 pub const APP_VERSION: &str = "3.0.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

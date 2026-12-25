@@ -3,13 +3,13 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("assets/app.ico");
-        res.set("ProductName", "Wallcraft");
+        res.set("ProductName", "BackPaint");
         res.set(
             "FileDescription",
-            "Wallcraft — Desktop & Lock Screen Wallpaper Manager",
+            "BackPaint — Desktop & Lock Screen Wallpaper Manager",
         );
-        res.set("InternalName", "Wallcraft");
-        res.set("OriginalFilename", "Wallcraft.exe");
+        res.set("InternalName", "BackPaint");
+        res.set("OriginalFilename", "BackPaint.exe");
         res.set("FileVersion", "3.0.0.0");
         res.set("ProductVersion", "3.0.0.0");
         // Note: gpui already embeds the Windows Common-Controls v6 / DPI manifest.

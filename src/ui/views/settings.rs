@@ -1,5 +1,5 @@
 use crate::config::WallpaperSource;
-use crate::ui::app::{NavPage, WallcraftApp};
+use crate::ui::app::{NavPage, BackPaintApp};
 use crate::ui::components::{card, page_header, section_title};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -22,7 +22,7 @@ const INTERVALS: [(i32, &str); 6] = [
 
 const FITS: [&str; 5] = ["Fill", "Fit", "Stretch", "Center", "Tile"];
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let blur_val = app.cfg.effects.blur_radius;
     let dim_pct = (app.cfg.effects.dim_amount * 100.0).round();
     let vig_pct = (app.cfg.effects.vignette_strength * 100.0).round();
@@ -37,7 +37,7 @@ pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl In
                 .items_center()
                 .child(page_header(
                     "Cài đặt",
-                    "Tùy chỉnh đơn giản cách Wallcraft chọn và hiển thị hình nền",
+                    "Tùy chỉnh đơn giản cách BackPaint chọn và hiển thị hình nền",
                     cx,
                 ))
                 .child(

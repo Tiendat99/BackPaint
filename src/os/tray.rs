@@ -27,7 +27,7 @@ pub struct TrayController {
 impl TrayController {
     pub fn new() -> anyhow::Result<Self> {
         let menu = Menu::new();
-        let m_open = MenuItem::new("Mở Wallcraft", true, None);
+        let m_open = MenuItem::new("Mở BackPaint", true, None);
         let m_next = MenuItem::new("Đổi hình nền ngay", true, None);
         let m_prev = MenuItem::new("← Ảnh trước", true, None);
         let m_forward = MenuItem::new("Ảnh tiếp →", true, None);

@@ -1,5 +1,5 @@
 use crate::history;
-use crate::ui::app::{LibraryTab, WallcraftApp, friendly_source_label};
+use crate::ui::app::{LibraryTab, BackPaintApp, friendly_source_label};
 use crate::ui::components::{badge, card, page_header};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let tab = app.library_tab;
     let busy = app.busy;
     let hist_items = app.history_items.clone();

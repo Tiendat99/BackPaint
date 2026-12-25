@@ -41,7 +41,7 @@ pub fn build_http_client(timeout_secs: u64) -> Result<Client> {
     Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Wallcraft/{APP_VERSION}"
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BackPaint/{APP_VERSION}"
         ))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()

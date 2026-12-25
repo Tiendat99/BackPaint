@@ -19,7 +19,7 @@ fn main() {
     let _guard = match os::ipc::acquire_gui_lock() {
         Some(g) if g.is_primary => g,
         _ => {
-            logger::info("Wallcraft đang chạy sẵn; bỏ qua mở thêm cửa sổ trùng.");
+            logger::info("BackPaint đang chạy sẵn; bỏ qua mở thêm cửa sổ trùng.");
             return;
         }
     };

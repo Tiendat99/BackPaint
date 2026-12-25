@@ -145,7 +145,7 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
             let cfg = AppConfig::load();
             match integration::install_menu_hkcu(&cfg.menu_label) {
                 Ok(()) => {
-                    write_stdout_line("Đã thêm Wallcraft vào menu chuột phải màn hình nền.");
+                    write_stdout_line("Đã thêm BackPaint vào menu chuột phải màn hình nền.");
                     Some(0)
                 }
                 Err(e) => {
@@ -156,7 +156,7 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
         }
         "--remove-menu" => {
             let _ = integration::remove_menu_hkcu();
-            write_stdout_line("Đã gỡ Wallcraft khỏi menu chuột phải màn hình nền.");
+            write_stdout_line("Đã gỡ BackPaint khỏi menu chuột phải màn hình nền.");
             Some(0)
         }
         "--help" | "-h" | "/?" => {

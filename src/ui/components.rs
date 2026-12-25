@@ -1,5 +1,5 @@
 use crate::image_ops::parse_hex_color;
-use crate::ui::app::WallcraftApp;
+use crate::ui::app::BackPaintApp;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
@@ -55,7 +55,7 @@ pub fn badge(text: impl Into<SharedString>, cx: &App) -> impl IntoElement {
         .child(text.into())
 }
 
-pub fn color_swatch(hex: String, cx: &mut Context<WallcraftApp>) -> impl IntoElement + use<> {
+pub fn color_swatch(hex: String, cx: &mut Context<BackPaintApp>) -> impl IntoElement + use<> {
     let rgb = parse_hex_color(&hex).unwrap_or((80, 90, 110));
     let (h, s, l) = rgb_to_hsl(rgb.0, rgb.1, rgb.2);
     let color = hsla(h, s, l, 1.0);

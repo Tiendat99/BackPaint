@@ -1,11 +1,11 @@
 [package]
-name = "wallcraft"
+name = "backpaint"
 version = "3.0.0"
 edition = "2024"
-description = "Wallcraft — lightweight Rust + GPUI desktop & lock screen wallpaper manager"
+description = "BackPaint — lightweight Rust + GPUI desktop & lock screen wallpaper manager"
 
 [[bin]]
-name = "Wallcraft"
+name = "BackPaint"
 path = "src/main.rs"
 
 [dependencies]

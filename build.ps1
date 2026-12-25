@@ -7,9 +7,9 @@ $ErrorActionPreference = "Stop"
 
 $RootDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $DistDir = Join-Path $RootDir "dist"
-$OutExe = Join-Path $DistDir "Wallcraft.exe"
+$OutExe = Join-Path $DistDir "BackPaint.exe"
 $DeployDir = "E:\App"
-$DeployExe = Join-Path $DeployDir "Wallcraft.exe"
+$DeployExe = Join-Path $DeployDir "BackPaint.exe"
 
 if (-not $env:CARGO_TARGET_DIR) {
     $env:CARGO_TARGET_DIR = "E:\Caches\cargo-target"
@@ -20,12 +20,12 @@ if (-not (Test-Path $DistDir)) {
 }
 
 $Profile = if ($DebugBuild) { "debug" } else { "release" }
-$CargoArgs = @("build", "--bin", "Wallcraft")
+$CargoArgs = @("build", "--bin", "BackPaint")
 if (-not $DebugBuild) {
     $CargoArgs += "--release"
 }
 
-Write-Host "Building Wallcraft ($Profile)..."
+Write-Host "Building BackPaint ($Profile)..."
 Push-Location $RootDir
 try {
     & cargo @CargoArgs
@@ -37,7 +37,7 @@ finally {
     Pop-Location
 }
 
-$BuiltExe = Join-Path $env:CARGO_TARGET_DIR "$Profile\Wallcraft.exe"
+$BuiltExe = Join-Path $env:CARGO_TARGET_DIR "$Profile\BackPaint.exe"
 if (-not (Test-Path $BuiltExe)) {
     throw "Built binary not found at $BuiltExe"
 }
@@ -51,8 +51,8 @@ if ($Deploy) {
         New-Item -ItemType Directory -Path $DeployDir -Force | Out-Null
     }
 
-    Get-Process -Name "Wallcraft" -ErrorAction SilentlyContinue | ForEach-Object {
-        Write-Host "Stopping running Wallcraft (PID $($_.Id))..."
+    Get-Process -Name "BackPaint" -ErrorAction SilentlyContinue | ForEach-Object {
+        Write-Host "Stopping running BackPaint (PID $($_.Id))..."
         $_ | Stop-Process -Force -ErrorAction SilentlyContinue
     }
     Start-Sleep -Milliseconds 300

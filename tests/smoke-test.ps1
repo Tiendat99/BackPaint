@@ -1,5 +1,5 @@
 ﻿param(
-    [string]$ExePath = "E:\Anti\wallpaper-changer\dist\Wallcraft.exe"
+    [string]$ExePath = "E:\Anti\wallpaper-changer\dist\BackPaint.exe"
 )
 
 $ErrorActionPreference = "Stop"
@@ -43,10 +43,10 @@ function Invoke-Exe($ArgsList) {
     }
 }
 
-$TmpRoot = Join-Path $env:TEMP ("wallcraft_smoke_" + [Guid]::NewGuid().ToString("N"))
+$TmpRoot = Join-Path $env:TEMP ("backpaint_smoke_" + [Guid]::NewGuid().ToString("N"))
 $DataDir = Join-Path $TmpRoot "data"
 $LocalImgDir = Join-Path $TmpRoot "images"
-$OutImg = Join-Path $TmpRoot "out\wallcraft_current.jpg"
+$OutImg = Join-Path $TmpRoot "out\backpaint_current.jpg"
 New-Item -ItemType Directory -Path $DataDir, $LocalImgDir -Force | Out-Null
 
 try {
@@ -62,14 +62,14 @@ try {
     New-TestImage (Join-Path $LocalImgDir "02_green.jpg") ([System.Drawing.Imaging.ImageFormat]::Jpeg) ([System.Drawing.Color]::DarkGreen)
     New-TestImage (Join-Path $LocalImgDir "03_blue.bmp")  ([System.Drawing.Imaging.ImageFormat]::Bmp)  ([System.Drawing.Color]::DarkBlue)
 
-    $env:WALLCRAFT_DATA_DIR = $DataDir
-    $env:WALLCRAFT_OUTPUT_PATH = $OutImg
-    $env:WALLCRAFT_SKIP_OS = "1"
+    $env:BACKPAINT_DATA_DIR = $DataDir
+    $env:BACKPAINT_OUTPUT_PATH = $OutImg
+    $env:BACKPAINT_SKIP_OS = "1"
 
-    Write-Host "=== Wallcraft Smoke Test: $ExePath ==="
+    Write-Host "=== BackPaint Smoke Test: $ExePath ==="
 
     $rHelp = Invoke-Exe "--help"
-    Assert-True "CLI --help outputs Wallcraft v3.0.0" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "Wallcraft" -and $rHelp.StdOut -match "v3\.0\.0" -and $rHelp.StdOut -match "--forward") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
+    Assert-True "CLI --help outputs BackPaint v3.0.0" ($rHelp.ExitCode -eq 0 -and $rHelp.StdOut -match "BackPaint" -and $rHelp.StdOut -match "v3\.0\.0" -and $rHelp.StdOut -match "--forward") "exit=$($rHelp.ExitCode) out=$($rHelp.StdOut)"
 
     $seedCfg = @{
         Source = 2
@@ -101,7 +101,7 @@ try {
     $rStatus = Invoke-Exe "--status"
     $status = $rStatus.StdOut | ConvertFrom-Json
     Assert-True "CLI --status valid JSON" ($rStatus.ExitCode -eq 0 -and $null -ne $status -and $status.wallpaperExists -eq $true) "exit=$($rStatus.ExitCode) raw=$($rStatus.StdOut)"
-    Assert-True "App name is Wallcraft v3.0.0" ($status.appName -eq "Wallcraft" -and $status.version -eq "3.0.0") "got $($status.appName) $($status.version)"
+    Assert-True "App name is BackPaint v3.0.0" ($status.appName -eq "BackPaint" -and $status.version -eq "3.0.0") "got $($status.appName) $($status.version)"
     Assert-True "History tracks 03_blue.bmp" ($status.currentHistory.SourceLabel -eq "Local: 03_blue.bmp") "got $($status.currentHistory.SourceLabel)"
     Assert-True "Palette extracted" ($null -ne $status.currentHistory.DominantColors -and @($status.currentHistory.DominantColors).Count -ge 1) "got $($status.currentHistory.DominantColors)"
 
@@ -119,8 +119,8 @@ try {
     $rApply = Invoke-Exe ("--apply `"" + (Join-Path $LocalImgDir "01_red.png") + "`"")
     Assert-True "CLI --apply succeeds" ($rApply.ExitCode -eq 0) "exit=$($rApply.ExitCode)"
 
-    $logText = Get-Content (Join-Path $DataDir "wallcraft.log") -Raw -Encoding UTF8
-    Assert-True "Log records actions in wallcraft.log" ($logText -match "Local: 01_red\.png" -and $logText -match "Local: 03_blue\.bmp" -and $logText -match "Local: 02_green\.jpg") "log=$logText"
+    $logText = Get-Content (Join-Path $DataDir "backpaint.log") -Raw -Encoding UTF8
+    Assert-True "Log records actions in backpaint.log" ($logText -match "Local: 01_red\.png" -and $logText -match "Local: 03_blue\.bmp" -and $logText -match "Local: 02_green\.jpg") "log=$logText"
 
     $badCfg = @{
         Source = 2
@@ -160,9 +160,9 @@ try {
     Assert-True "History images saved (4 files)" (@($histFiles).Count -eq 4) "count=$(@($histFiles).Count)"
 }
 finally {
-    Remove-Item Env:\WALLCRAFT_DATA_DIR -ErrorAction SilentlyContinue
-    Remove-Item Env:\WALLCRAFT_OUTPUT_PATH -ErrorAction SilentlyContinue
-    Remove-Item Env:\WALLCRAFT_SKIP_OS -ErrorAction SilentlyContinue
+    Remove-Item Env:\BACKPAINT_DATA_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:\BACKPAINT_OUTPUT_PATH -ErrorAction SilentlyContinue
+    Remove-Item Env:\BACKPAINT_SKIP_OS -ErrorAction SilentlyContinue
     if (Test-Path $TmpRoot) {
         Remove-Item -Path $TmpRoot -Recurse -Force -ErrorAction SilentlyContinue
     }

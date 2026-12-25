@@ -2,9 +2,9 @@ use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 use std::process::Command;
 
-pub const MENU_SUBKEY: &str = r"Software\Classes\DesktopBackground\Shell\Wallcraft";
+pub const MENU_SUBKEY: &str = r"Software\Classes\DesktopBackground\Shell\BackPaint";
 pub const LEGACY_HKLM_KEY: &str = r"SOFTWARE\Classes\DesktopBackground\Shell\ChangeWallpaper";
-pub const TASK_NAME: &str = "Wallcraft";
+pub const TASK_NAME: &str = "BackPaint";
 
 #[derive(Debug, Clone, Default)]
 pub struct TaskInfo {
@@ -17,7 +17,7 @@ pub struct TaskInfo {
 }
 
 pub fn exe_path() -> PathBuf {
-    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("Wallcraft.exe"))
+    std::env::current_exe().unwrap_or_else(|_| PathBuf::from("BackPaint.exe"))
 }
 
 pub fn exe_path_str() -> String {
@@ -175,7 +175,7 @@ pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32
         "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n\
 <Task version=\"1.2\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n\
   <RegistrationInfo>\r\n\
-    <Description>Tu dong doi hinh nen Desktop/Lock Screen bang Wallcraft</Description>\r\n\
+    <Description>Tu dong doi hinh nen Desktop/Lock Screen bang BackPaint</Description>\r\n\
     <URI>\\{TASK_NAME}</URI>\r\n\
   </RegistrationInfo>\r\n\
   <Triggers>\r\n\
@@ -213,7 +213,7 @@ pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32
 
 pub fn install_or_update_task(interval_minutes: i32, logon_delay_seconds: i32) -> Result<String> {
     let xml = build_task_xml(&exe_path_str(), interval_minutes, logon_delay_seconds);
-    let tmp = std::env::temp_dir().join(format!("Wallcraft_{}.xml", uuid::Uuid::new_v4().simple()));
+    let tmp = std::env::temp_dir().join(format!("BackPaint_{}.xml", uuid::Uuid::new_v4().simple()));
 
     // Write UTF-16LE with BOM for schtasks.exe
     let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
@@ -420,8 +420,8 @@ mod tests {
 
     #[test]
     fn builds_valid_task_xml() {
-        let xml = build_task_xml(r"E:\App\Wallcraft.exe", 60, 30);
-        assert!(xml.contains(r#"<Command>"E:\App\Wallcraft.exe"</Command>"#));
+        let xml = build_task_xml(r"E:\App\BackPaint.exe", 60, 30);
+        assert!(xml.contains(r#"<Command>"E:\App\BackPaint.exe"</Command>"#));
         assert!(xml.contains("<Arguments>--next</Arguments>"));
         assert!(xml.contains("<Interval>PT60M</Interval>"));
         assert!(xml.contains("<Delay>PT30S</Delay>"));
@@ -430,8 +430,8 @@ mod tests {
 
     #[test]
     fn extracts_xml_tags_case_insensitive() {
-        let xml = "<Task><COMMAND>\"E:\\App\\Wallcraft.exe\"</COMMAND><Arguments>--next</Arguments></Task>";
-        assert_eq!(extract_xml_tag(xml, "Command"), "\"E:\\App\\Wallcraft.exe\"");
+        let xml = "<Task><COMMAND>\"E:\\App\\BackPaint.exe\"</COMMAND><Arguments>--next</Arguments></Task>";
+        assert_eq!(extract_xml_tag(xml, "Command"), "\"E:\\App\\BackPaint.exe\"");
         assert_eq!(extract_xml_tag(xml, "Arguments"), "--next");
     }
 }

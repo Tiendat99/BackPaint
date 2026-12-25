@@ -1,4 +1,4 @@
-# Wallcraft
+# BackPaint
 
 Ứng dụng quản lý hình nền nhẹ, tối giản và thân thiện cho Windows 10/11 — đổi hình nền desktop và màn hình khóa chỉ với một lần bấm.
 
@@ -16,15 +16,15 @@
 ## Dòng lệnh (CLI)
 
 ```powershell
-Wallcraft.exe                 # Mở ứng dụng
-Wallcraft.exe --next          # Đổi hình nền ngầm
-Wallcraft.exe --next --force  # Đổi ngay, bỏ qua tạm dừng
-Wallcraft.exe --prev          # Quay lại ảnh trước
-Wallcraft.exe --forward       # Tiến tới ảnh tiếp theo
-Wallcraft.exe --apply <file>  # Đặt một ảnh bất kỳ làm hình nền
-Wallcraft.exe --status        # Xuất trạng thái hiện tại (JSON)
-Wallcraft.exe --install-menu  # Thêm vào menu chuột phải màn hình nền
-Wallcraft.exe --remove-menu   # Gỡ khỏi menu chuột phải màn hình nền
+BackPaint.exe                 # Mở ứng dụng
+BackPaint.exe --next          # Đổi hình nền ngầm
+BackPaint.exe --next --force  # Đổi ngay, bỏ qua tạm dừng
+BackPaint.exe --prev          # Quay lại ảnh trước
+BackPaint.exe --forward       # Tiến tới ảnh tiếp theo
+BackPaint.exe --apply <file>  # Đặt một ảnh bất kỳ làm hình nền
+BackPaint.exe --status        # Xuất trạng thái hiện tại (JSON)
+BackPaint.exe --install-menu  # Thêm vào menu chuột phải màn hình nền
+BackPaint.exe --remove-menu   # Gỡ khỏi menu chuột phải màn hình nền
 ```
 
 ## Build & Kiểm thử
@@ -36,10 +36,10 @@ Yêu cầu: Windows 10/11 và Rust toolchain (MSVC).
 cargo clippy --all-targets -- -D warnings
 cargo test
 
-# Build release -> dist\Wallcraft.exe
+# Build release -> dist\BackPaint.exe
 .\build.ps1
 
-# Build & deploy -> E:\App\Wallcraft.exe
+# Build & deploy -> E:\App\BackPaint.exe
 .\build.ps1 -Deploy
 
 # Smoke test CLI (cách ly hoàn toàn, không chạm màn hình thật)

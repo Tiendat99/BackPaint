@@ -1,5 +1,5 @@
 use crate::config::WallpaperSource;
-use crate::ui::app::WallcraftApp;
+use crate::ui::app::BackPaintApp;
 use crate::ui::components::{badge, card, page_header, section_title};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -25,7 +25,7 @@ const MODES: [(&str, &str, &str); 3] = [
 
 const FITS: [&str; 5] = ["Fill", "Fit", "Stretch", "Center", "Tile"];
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let cur_mode = app.cfg.monitor_mode.clone();
     let monitors = app.monitors.clone();
 

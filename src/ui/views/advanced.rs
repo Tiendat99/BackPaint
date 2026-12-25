@@ -1,6 +1,6 @@
 use crate::config::{APP_NAME, APP_VERSION};
 use crate::os::integration;
-use crate::ui::app::{NavPage, WallcraftApp};
+use crate::ui::app::{NavPage, BackPaintApp};
 use crate::ui::components::{badge, card, page_header, section_title};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -12,7 +12,7 @@ use gpui_kit::component::{Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let snap = app.integration.clone();
 
     v_flex()

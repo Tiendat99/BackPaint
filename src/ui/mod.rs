@@ -3,7 +3,7 @@ pub mod components;
 pub mod sidebar;
 pub mod views;
 
-pub use app::WallcraftApp;
+pub use app::BackPaintApp;
 
 use crate::config::APP_NAME;
 use gpui_kit::component::theme::{Theme, ThemeMode};
@@ -33,7 +33,7 @@ pub fn run_app() {
                 ..Default::default()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
-                cx.new(|cx| WallcraftApp::new(window, cx))
+                cx.new(|cx| BackPaintApp::new(window, cx))
             })
             .detach_and_log_err(cx);
             cx.activate(true);

@@ -13,21 +13,26 @@ pub fn ensure_dir(path: &Path) -> PathBuf {
 }
 
 pub fn app_data_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("WALLCRAFT_DATA_DIR") {
+    if let Ok(override_dir) = std::env::var("BACKPAINT_DATA_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
             return ensure_dir(Path::new(trimmed));
         }
     }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    let wallcraft_dir = base.join("Wallcraft");
+    let backpaint_dir = base.join("BackPaint");
+    let prev_wallcraft_dir = base.join("Wallcraft");
     let legacy_dir = base.join("WallpaperChanger");
-    migrate_legacy_data_once(&legacy_dir, &wallcraft_dir);
-    ensure_dir(&wallcraft_dir)
+    if prev_wallcraft_dir.exists() {
+        migrate_legacy_data_once(&prev_wallcraft_dir, &backpaint_dir);
+    } else {
+        migrate_legacy_data_once(&legacy_dir, &backpaint_dir);
+    }
+    ensure_dir(&backpaint_dir)
 }
 
-/// One-time non-destructive copy of legacy v2 data (`config.json`, `history.json`, `history/`)
-/// into `%APPDATA%\Wallcraft` when the new folder does not exist yet.
+/// One-time non-destructive copy of legacy data (`config.json`, `history.json`, `history/`)
+/// into `%APPDATA%\BackPaint` when the new folder does not exist yet.
 pub fn migrate_legacy_data_once(legacy_dir: &Path, new_dir: &Path) {
     if new_dir.exists() || !legacy_dir.exists() {
         return;
@@ -77,15 +82,15 @@ pub fn monitor_output_dir() -> PathBuf {
 }
 
 pub fn log_path() -> PathBuf {
-    app_data_dir().join("wallcraft.log")
+    app_data_dir().join("backpaint.log")
 }
 
 pub fn log_old_path() -> PathBuf {
-    app_data_dir().join("wallcraft.log.old")
+    app_data_dir().join("backpaint.log.old")
 }
 
 pub fn wallpaper_path() -> PathBuf {
-    if let Ok(override_path) = std::env::var("WALLCRAFT_OUTPUT_PATH") {
+    if let Ok(override_path) = std::env::var("BACKPAINT_OUTPUT_PATH") {
         let trimmed = override_path.trim();
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
@@ -97,27 +102,33 @@ pub fn wallpaper_path() -> PathBuf {
     }
     let pic_dir = dirs::picture_dir().unwrap_or_else(app_data_dir);
     let _ = fs::create_dir_all(&pic_dir);
-    pic_dir.join("wallcraft_current.jpg")
+    pic_dir.join("backpaint_current.jpg")
 }
 
 pub fn favorites_dir() -> PathBuf {
-    if let Ok(override_dir) = std::env::var("WALLCRAFT_DATA_DIR") {
+    if let Ok(override_dir) = std::env::var("BACKPAINT_DATA_DIR") {
         let trimmed = override_dir.trim();
         if !trimmed.is_empty() {
             return ensure_dir(&Path::new(trimmed).join("favorites"));
         }
     }
     let pic_dir = dirs::picture_dir().unwrap_or_else(app_data_dir);
-    let wallcraft_fav = pic_dir.join("Wallcraft Favorites");
+    let backpaint_fav = pic_dir.join("BackPaint Favorites");
+    let prev_wallcraft_fav = pic_dir.join("Wallcraft Favorites");
     let legacy_fav = pic_dir.join("WallpaperFavorites");
-    if !wallcraft_fav.exists() && legacy_fav.is_dir() {
-        return legacy_fav;
+    if !backpaint_fav.exists() {
+        if prev_wallcraft_fav.is_dir() {
+            return prev_wallcraft_fav;
+        }
+        if legacy_fav.is_dir() {
+            return legacy_fav;
+        }
     }
-    ensure_dir(&wallcraft_fav)
+    ensure_dir(&backpaint_fav)
 }
 
 pub fn should_skip_os() -> bool {
-    match std::env::var("WALLCRAFT_SKIP_OS") {
+    match std::env::var("BACKPAINT_SKIP_OS") {
         Ok(v) => {
             let t = v.trim();
             t == "1" || t.eq_ignore_ascii_case("true")
@@ -162,7 +173,7 @@ mod tests {
 
     #[test]
     fn migrates_legacy_data_once_without_overwriting() {
-        let base = std::env::temp_dir().join(format!("wallcraft_mig_{}", uuid::Uuid::new_v4().simple()));
+        let base = std::env::temp_dir().join(format!("backpaint_mig_{}", uuid::Uuid::new_v4().simple()));
         let old = base.join("old");
         let new = base.join("new");
         fs::create_dir_all(old.join("history")).unwrap();

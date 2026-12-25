@@ -1,5 +1,5 @@
 use crate::config::WallpaperSource;
-use crate::ui::app::{WallcraftApp, friendly_source_label};
+use crate::ui::app::{BackPaintApp, friendly_source_label};
 use crate::ui::components::{badge, card, color_swatch, page_header, section_title};
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -9,7 +9,7 @@ use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
-pub fn render(app: &mut WallcraftApp, cx: &mut Context<WallcraftApp>) -> impl IntoElement {
+pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl IntoElement {
     let entry = app.current_entry.clone();
     let preview_path = app.current_preview_path.clone();
     let active_source = app.cfg.source_enum();

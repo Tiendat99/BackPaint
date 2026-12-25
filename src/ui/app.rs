@@ -140,7 +140,7 @@ pub fn friendly_source_label(raw: &str) -> String {
         .replace("Picsum", "Ngẫu nhiên")
 }
 
-pub struct WallcraftApp {
+pub struct BackPaintApp {
     pub page: NavPage,
     pub cfg: AppConfig,
     pub dark_mode: bool,
@@ -197,7 +197,7 @@ pub struct WallcraftApp {
     _subscriptions: Vec<Subscription>,
 }
 
-impl WallcraftApp {
+impl BackPaintApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let cfg = AppConfig::load();
         let dark_mode = !os_theme::is_windows_light_theme();
@@ -792,7 +792,7 @@ impl WallcraftApp {
     }
 }
 
-impl Render for WallcraftApp {
+impl Render for BackPaintApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let status_color = if self.status_is_error {
             cx.theme().danger
