@@ -2,6 +2,24 @@
 
 All notable changes to **Back Pain't** (`BackPaint`) are documented here.
 
+## [1.2.1] - 2026-12-26
+
+### Added
+- **Real illustrated mascot GIF stickers**: Replaced basic stick figures with 5 cohesive kawaii cartoon buddy stickers (`posture`, `stretch`, `water`, `bathroom`, `eyes`), each exported as a smooth 16-frame animated `.gif` (with bounce/stretch/jog/twinkle motion) and transparent `.png`.
+- **Standalone bottom-right screen overlay** (`src/ui/reminder_window.rs`): Reminders now open as a real frameless, always-on-top, non-activating `WindowKind::PopUp` overlay positioned at the bottom-right corner of the primary display (above the taskbar), playing the animated GIF stickers with zero focus stealing and auto-dismiss.
+- **Panic hook logging**: Records any unexpected crash location and message directly into `backpaint.log`.
+- **Implemented missing CLI flags**: `--favorite`, `--toggle-icons`, and `--remind` now work directly in `cli::handle_args()`.
+
+### Changed
+- **Unified single `TitleBar`**: Integrated the transparent brand icon, **Back Pain't**, and version pill into one sleek native-styled `gpui-component` `TitleBar` and removed the duplicate brand header from the sidebar.
+- **Restrained border-radius & simplified UX/UI**: Reduced rounded corners across the entire app (cards `12px → 6px`, wallpaper previews `10px → 3px` with `ObjectFit::Contain` so corners are never cropped, controls/pills/badges `8px → 4px`/`3px`), unified chip pill heights, added `min_h_0()` scrolling fixes so bottom controls never clip, and removed broken emoji glyphs from preview buttons.
+- **Non-blocking OS integration**: Menu, autostart, and legacy cleanup actions now execute on background worker threads with live status feedback and disabled states while running.
+
+### Fixed
+- **Transparent icon corners**: Removed all opaque white corner pixels from `assets/logo.png`, `assets/logo_128.png`, and all 7 sizes inside `assets/app.ico` (4× supersampled squircle mask, exact `alpha=0` corners), and ensured cached icons/stickers refresh automatically when embedded bytes change.
+- **Autostart crash / freeze on Windows**: Switched Windows "Run at login" to a zero-UAC, non-elevated `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` registry key (`parse_run_command` helper) and eliminated blocking `schtasks.exe` / `ShellExecuteExW` calls from the UI thread.
+- **NASA image source**: Switched default keyless NASA fetching to NASA's fast, official Image and Video Library API (`https://images-api.nasa.gov/search`) to bypass `api.nasa.gov` `DEMO_KEY` 503 timeouts and rate limits; when a personal API key is configured, APOD is tried first with automatic fallback.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

@@ -2,11 +2,11 @@ use crate::config::WallpaperSource;
 use crate::i18n::{Strings, fit_label, source_display_name};
 use crate::ui::app::BackPaintApp;
 use crate::ui::components::{
-    badge, brand_amber, brand_amber_soft, brand_app_bg, brand_border, card, page_header,
-    section_title,
+    RADIUS_CARD, RADIUS_CONTROL, badge, brand_amber, brand_amber_soft, brand_app_bg, brand_border,
+    card, chip_pill, page_header, section_title,
 };
 use gpui_kit::assets::IconName;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::button::Button;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{Sizable as _, h_flex, v_flex};
@@ -30,7 +30,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(page_header(s.nav_monitors, s.monitors_subtitle, cx))
         .child(
@@ -38,7 +40,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(section_title(s.monitor_layout, cx))
                 .child(
                     h_flex()
-                        .gap_2p5()
+                        .gap_2()
                         .flex_wrap()
                         .children(modes.into_iter().map(|(key, label, desc)| {
                             let active = cur_mode == key;
@@ -47,9 +49,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .cursor_pointer()
                                 .flex_1()
                                 .min_w(px(195.))
-                                .p_3p5()
+                                .p_3()
                                 .gap_1()
-                                .rounded(px(10.))
+                                .rounded(px(RADIUS_CARD))
                                 .border_1()
                                 .border_color(if active {
                                     brand_amber()
@@ -104,7 +106,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 })),
                         ),
                 )
-                .child(v_flex().gap_2p5().children(monitors.into_iter().map(|mon| {
+                .child(v_flex().gap_2().children(monitors.into_iter().map(|mon| {
                     let mid = mon.id.clone();
                     let cur_fit = app
                         .cfg
@@ -122,7 +124,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     v_flex()
                         .p_3()
                         .gap_2()
-                        .rounded(px(10.))
+                        .rounded(px(RADIUS_CONTROL))
                         .bg(brand_app_bg(dark))
                         .border_1()
                         .border_color(brand_border(dark))
@@ -160,24 +162,20 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                     )
                                     .children(FITS.into_iter().map(|fit| {
                                         let m_id = mid_fit.clone();
-                                        let btn = Button::new(SharedString::from(format!(
-                                            "mfit_{}_{fit}",
-                                            mon.index
-                                        )))
-                                        .small()
-                                        .label(fit_label(fit, lang));
-                                        let btn = if cur_fit == fit {
-                                            btn.primary()
-                                        } else {
-                                            btn.outline()
-                                        };
-                                        btn.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cfg
-                                                .per_monitor_fit
-                                                .insert(m_id.clone(), fit.to_string());
-                                            let _ = this.cfg.save();
-                                            cx.notify();
-                                        }))
+                                        chip_pill(
+                                            SharedString::from(format!("mfit_{}_{fit}", mon.index)),
+                                            fit_label(fit, lang),
+                                            cur_fit == fit,
+                                            dark,
+                                            cx,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.cfg
+                                                    .per_monitor_fit
+                                                    .insert(m_id.clone(), fit.to_string());
+                                                let _ = this.cfg.save();
+                                                cx.notify();
+                                            }),
+                                        )
                                     })),
                             )
                             .child(
@@ -193,25 +191,24 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                     )
                                     .children(WallpaperSource::all().iter().copied().map(|src| {
                                         let m_id = mid_src.clone();
-                                        let btn = Button::new(SharedString::from(format!(
-                                            "msrc_{}_{}",
-                                            mon.index,
-                                            src.as_i32()
-                                        )))
-                                        .small()
-                                        .label(source_display_name(src, lang));
-                                        let btn = if cur_src == src.as_i32() {
-                                            btn.primary()
-                                        } else {
-                                            btn.outline()
-                                        };
-                                        btn.on_click(cx.listener(move |this, _, _, cx| {
-                                            this.cfg
-                                                .per_monitor_sources
-                                                .insert(m_id.clone(), src.as_i32());
-                                            let _ = this.cfg.save();
-                                            cx.notify();
-                                        }))
+                                        chip_pill(
+                                            SharedString::from(format!(
+                                                "msrc_{}_{}",
+                                                mon.index,
+                                                src.as_i32()
+                                            )),
+                                            source_display_name(src, lang),
+                                            cur_src == src.as_i32(),
+                                            dark,
+                                            cx,
+                                            cx.listener(move |this, _, _, cx| {
+                                                this.cfg
+                                                    .per_monitor_sources
+                                                    .insert(m_id.clone(), src.as_i32());
+                                                let _ = this.cfg.save();
+                                                cx.notify();
+                                            }),
+                                        )
                                     })),
                             )
                         })

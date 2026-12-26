@@ -1,4 +1,4 @@
-use crate::config::{AppConfig, WallpaperSource};
+use crate::config::{APP_DISPLAY_NAME, APP_VERSION, AppConfig, WallpaperSource};
 use crate::engine::{self, ChangeResult};
 use crate::history::{self, HistoryEntry};
 use crate::i18n::{Lang, Strings, source_display_name};
@@ -9,15 +9,16 @@ use crate::os::tray::{TrayAction, TrayController};
 use crate::os::{desktop, desktop_tweaks, guards, integration, platform, theme as os_theme};
 use crate::sources::{self, BrowseItem};
 use crate::ui::components::{
-    brand_amber, brand_app_bg, brand_border, brand_card_bg,
+    RADIUS_BADGE, RADIUS_LOGO, brand_amber_soft, brand_app_bg, brand_border, brand_card_bg,
+    brand_sidebar_bg, ensure_brand_logo_path,
 };
-use crate::ui::{apply_theme_mode, sidebar, views};
+use crate::ui::{apply_theme_mode, reminder_window, sidebar, views};
 use crate::updater::{self, UpdateCheckResult, UpdateInfo};
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::slider::{SliderEvent, SliderState};
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -76,6 +77,7 @@ pub enum WorkerEvent {
     ExploreLoaded(ExploreSource, Result<Vec<BrowseItem>, String>),
     ThumbnailReady(String, PathBuf),
     IntegrationRefreshed(IntegrationSnapshot),
+    IntegrationActionDone(Result<String, String>),
     LegacyCleaned(integration::LegacyCleanupReport),
     UpdateChecked(Result<UpdateCheckResult, String>, bool),
     UpdateInstalled(Result<String, String>),
@@ -177,8 +179,9 @@ pub struct BackPaintApp {
     pub status_message: String,
     pub status_is_error: bool,
 
-    // Active non-intrusive reminder sticker popup inside app
-    pub active_reminder: Option<(ReminderPopup, Instant)>,
+    // Standalone bottom-right corner overlay window handle
+    pub reminder_window: Option<WindowHandle<reminder_window::ReminderOverlayWindow>>,
+    pub integration_busy: bool,
 
     // Preview & library state
     pub current_entry: Option<HistoryEntry>,
@@ -333,7 +336,8 @@ impl BackPaintApp {
             manual_paused: false,
             status_message: s.status_ready.to_string(),
             status_is_error: false,
-            active_reminder: None,
+            reminder_window: None,
+            integration_busy: false,
 
             current_entry: None,
             current_preview_path: None,
@@ -409,14 +413,6 @@ impl BackPaintApp {
         let mut changed = false;
         let s = Strings::get(self.cfg.lang());
 
-        // Auto-dismiss in-app reminder sticker popup after its duration
-        if let Some((popup, shown_at)) = &self.active_reminder
-            && shown_at.elapsed() >= Duration::from_secs(popup.duration_secs)
-        {
-            self.active_reminder = None;
-            changed = true;
-        }
-
         while let Ok(ev) = self.rx.try_recv() {
             changed = true;
             match ev {
@@ -455,6 +451,20 @@ impl BackPaintApp {
                 }
                 WorkerEvent::IntegrationRefreshed(snap) => {
                     self.integration = snap;
+                }
+                WorkerEvent::IntegrationActionDone(result) => {
+                    self.integration_busy = false;
+                    match result {
+                        Ok(msg) => {
+                            self.status_is_error = false;
+                            self.status_message = msg;
+                        }
+                        Err(err) => {
+                            self.status_is_error = true;
+                            self.status_message = err;
+                        }
+                    }
+                    self.spawn_integration_refresh();
                 }
                 WorkerEvent::LegacyCleaned(report) => {
                     if report.removed_any() {
@@ -503,6 +513,9 @@ impl BackPaintApp {
                         Ok(ver) => {
                             self.status_is_error = false;
                             self.status_message = format!("Updated to v{ver}. Restarting...");
+                            if let Some(prev) = self.reminder_window.take() {
+                                let _ = prev.update(cx, |_, window, _| window.remove_window());
+                            }
                             cx.quit();
                             return;
                         }
@@ -528,6 +541,9 @@ impl BackPaintApp {
                 TrayAction::ToggleDesktopIcons => self.trigger_toggle_icons(cx),
                 TrayAction::TogglePause => self.toggle_pause(cx),
                 TrayAction::Quit => {
+                    if let Some(prev) = self.reminder_window.take() {
+                        let _ = prev.update(cx, |_, window, _| window.remove_window());
+                    }
                     cx.quit();
                     return;
                 }
@@ -570,11 +586,89 @@ impl BackPaintApp {
             return;
         }
         self.last_reminder = Instant::now();
-        let popup = ReminderPopup::new(ReminderKind::random(), self.cfg.lang());
-        if !force_preview {
-            reminder_overlay::show_native_reminder(&popup);
+        let lang = self.cfg.lang();
+        let popup = ReminderPopup::new(ReminderKind::random(), lang);
+
+        // Close any existing reminder popup before opening a fresh one.
+        if let Some(prev) = self.reminder_window.take() {
+            let _ = prev.update(cx, |_, window, _| {
+                window.remove_window();
+            });
         }
-        self.active_reminder = Some((popup, Instant::now()));
+
+        reminder_window::open_reminder_overlay(popup, lang, cx, |app, handle| {
+            app.reminder_window = Some(handle);
+        });
+        cx.notify();
+    }
+
+    pub fn spawn_toggle_menu(&mut self, cx: &mut Context<Self>) {
+        if self.integration_busy {
+            return;
+        }
+        self.sync_inputs_to_cfg(cx);
+        self.integration_busy = true;
+        let remove = self.integration.menu_matches;
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = if remove {
+                integration::remove_menu_hkcu().map(|()| "OK".to_string())
+            } else {
+                let _ = cfg.save();
+                integration::install_menu_hkcu(&cfg.menu_label).map(|()| "OK".to_string())
+            }
+            .map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::IntegrationActionDone(res));
+        });
+        cx.notify();
+    }
+
+    pub fn spawn_enable_autostart(&mut self, cx: &mut Context<Self>) {
+        if self.integration_busy {
+            return;
+        }
+        self.integration_busy = true;
+        let cfg = self.cfg.clone();
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let _ = cfg.save();
+            let res =
+                integration::install_or_update_task(cfg.interval_minutes, cfg.logon_delay_seconds)
+                    .map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::IntegrationActionDone(res));
+        });
+        cx.notify();
+    }
+
+    pub fn spawn_disable_autostart(&mut self, cx: &mut Context<Self>) {
+        if self.integration_busy {
+            return;
+        }
+        self.integration_busy = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let res = integration::delete_task().map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::IntegrationActionDone(res));
+        });
+        cx.notify();
+    }
+
+    pub fn spawn_cleanup_legacy(&mut self, cx: &mut Context<Self>) {
+        if self.integration_busy {
+            return;
+        }
+        self.integration_busy = true;
+        let tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let report = integration::cleanup_legacy_non_elevated();
+            let res = if report.has_remaining() {
+                integration::cleanup_legacy_elevated().map_err(|e| e.to_string())
+            } else {
+                Ok("OK".to_string())
+            };
+            let _ = tx.send(WorkerEvent::IntegrationActionDone(res));
+        });
         cx.notify();
     }
 
@@ -1034,7 +1128,6 @@ impl BackPaintApp {
 impl Render for BackPaintApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let lang = self.cfg.lang();
-        let s = Strings::get(lang);
         let dark = self.dark_mode;
         let status_color = if self.status_is_error {
             cx.theme().danger
@@ -1042,13 +1135,13 @@ impl Render for BackPaintApp {
             cx.theme().muted_foreground
         };
         let source_label = source_display_name(WallpaperSource::from_i32(self.cfg.source), lang);
-        let active_rem = self.active_reminder.as_ref().map(|(p, _)| p.clone());
+        let logo_path = ensure_brand_logo_path();
 
-        div()
+        v_flex()
             .id("backpaint_root")
             .track_focus(&self.focus_handle)
             .size_full()
-            .relative()
+            .overflow_hidden()
             .bg(brand_app_bg(dark))
             .text_color(cx.theme().foreground)
             .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
@@ -1070,20 +1163,67 @@ impl Render for BackPaintApp {
                 }
             }))
             .child(
+                TitleBar::new()
+                    .bg(brand_sidebar_bg(dark))
+                    .border_color(brand_border(dark))
+                    .text_color(cx.theme().foreground)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(18.))
+                                    .h(px(18.))
+                                    .flex_shrink_0()
+                                    .rounded(px(RADIUS_LOGO))
+                                    .overflow_hidden()
+                                    .child(img(logo_path).size_full().object_fit(ObjectFit::Contain)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(cx.theme().foreground)
+                                    .child(APP_DISPLAY_NAME),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(px(RADIUS_BADGE))
+                                    .bg(brand_amber_soft(dark))
+                                    .text_xs()
+                                    .text_color(if dark {
+                                        rgb(0xfbbf24)
+                                    } else {
+                                        rgb(0xb45309)
+                                    })
+                                    .child(format!("v{APP_VERSION}")),
+                            ),
+                    ),
+            )
+            .child(
                 h_flex()
-                    .size_full()
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .overflow_hidden()
                     .child(sidebar::render(self, cx))
                     .child(
                         v_flex()
                             .flex_1()
+                            .min_w_0()
+                            .min_h_0()
                             .h_full()
                             .overflow_hidden()
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_h_0()
                                     .w_full()
                                     .overflow_hidden()
-                                    .p_6()
+                                    .p_5()
                                     .child(match self.page {
                                         NavPage::Home => {
                                             views::home::render(self, cx).into_any_element()
@@ -1107,8 +1247,9 @@ impl Render for BackPaintApp {
                             )
                             .child(
                                 h_flex()
-                                    .h(px(34.))
-                                    .px_6()
+                                    .h(px(28.))
+                                    .flex_shrink_0()
+                                    .px_5()
                                     .items_center()
                                     .justify_between()
                                     .border_t_1()
@@ -1134,65 +1275,5 @@ impl Render for BackPaintApp {
                             ),
                     ),
             )
-            .when_some(active_rem, |el, popup| {
-                let sticker = popup.sticker_path;
-                el.child(
-                    div()
-                        .absolute()
-                        .right(px(20.))
-                        .bottom(px(46.))
-                        .w(px(340.))
-                        .p_3()
-                        .rounded(px(12.))
-                        .bg(brand_card_bg(true))
-                        .border_1()
-                        .border_color(brand_amber())
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(
-                            div()
-                                .w(px(58.))
-                                .h(px(58.))
-                                .flex_shrink_0()
-                                .rounded(px(10.))
-                                .overflow_hidden()
-                                .bg(brand_app_bg(true))
-                                .child(img(sticker).size_full().object_fit(ObjectFit::Cover)),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .gap_1()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(brand_amber())
-                                        .child(s.reminder_badge),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(0xf8fafc))
-                                        .child(popup.message),
-                                )
-                                .child(
-                                    div()
-                                        .id("dismiss_reminder")
-                                        .cursor_pointer()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0x94a3b8))
-                                        .hover(|st| st.text_color(brand_amber()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.active_reminder = None;
-                                            cx.notify();
-                                        }))
-                                        .child(s.dismiss),
-                                ),
-                        ),
-                )
-            })
     }
 }

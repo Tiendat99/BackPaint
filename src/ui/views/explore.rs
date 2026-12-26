@@ -1,7 +1,7 @@
 use crate::i18n::Strings;
 use crate::ui::app::{BackPaintApp, ExploreSource};
 use crate::ui::components::{
-    brand_amber, brand_app_bg, brand_border, brand_card_bg, card, page_header,
+    RADIUS_CARD, brand_app_bg, brand_border, brand_card_bg, card, chip_pill, page_header,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -29,42 +29,29 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(page_header(s.nav_explore, s.explore_subtitle, cx))
         .child(
             h_flex()
-                .gap_2()
+                .gap_1p5()
                 .flex_wrap()
+                .items_center()
                 .children(ExploreSource::all().iter().copied().map(|src| {
                     let is_active = src == active_src;
                     let lbl = src.label(lang);
-                    if is_active {
-                        div()
-                            .id(SharedString::from(format!("exsrc_{src:?}")))
-                            .cursor_pointer()
-                            .px_3()
-                            .py_1()
-                            .rounded(px(7.))
-                            .bg(brand_amber())
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(rgb(0x0f172a))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.load_explore(src, cx);
-                            }))
-                            .child(lbl)
-                            .into_any_element()
-                    } else {
-                        Button::new(SharedString::from(format!("exsrc_{src:?}")))
-                            .small()
-                            .outline()
-                            .label(lbl)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                this.load_explore(src, cx);
-                            }))
-                            .into_any_element()
-                    }
+                    chip_pill(
+                        SharedString::from(format!("exsrc_{src:?}")),
+                        lbl,
+                        is_active,
+                        dark,
+                        cx,
+                        cx.listener(move |this, _, _, cx| {
+                            this.load_explore(src, cx);
+                        }),
+                    )
                 })),
         )
         .child(
@@ -101,12 +88,12 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 div()
                     .flex()
                     .flex_wrap()
-                    .gap_3()
+                    .gap_2p5()
                     .children((0..6).map(|_| {
                         v_flex()
-                            .w(px(258.))
-                            .h(px(195.))
-                            .rounded(px(10.))
+                            .w(px(262.))
+                            .h(px(190.))
+                            .rounded(px(RADIUS_CARD))
                             .bg(brand_card_bg(dark))
                             .border_1()
                             .border_color(brand_border(dark))
@@ -117,13 +104,13 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
             div()
                 .flex()
                 .flex_wrap()
-                .gap_3()
+                .gap_2p5()
                 .children(items.into_iter().map(|item| {
                     let thumb_path = thumbs.get(&item.id).cloned();
                     let apply_item = item.clone();
                     v_flex()
-                        .w(px(258.))
-                        .rounded(px(10.))
+                        .w(px(262.))
+                        .rounded(px(RADIUS_CARD))
                         .overflow_hidden()
                         .bg(brand_card_bg(dark))
                         .border_1()
@@ -131,7 +118,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .child(
                             div()
                                 .w_full()
-                                .h(px(145.))
+                                .h(px(148.))
                                 .bg(brand_app_bg(dark))
                                 .child(match thumb_path {
                                     Some(p) => img(p)
@@ -143,13 +130,15 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         )
                         .child(
                             h_flex()
-                                .p_2p5()
+                                .px_2p5()
+                                .py_2()
                                 .gap_2()
                                 .justify_between()
                                 .items_center()
                                 .child(
                                     div()
                                         .flex_1()
+                                        .min_w_0()
                                         .text_xs()
                                         .font_weight(FontWeight::MEDIUM)
                                         .truncate()

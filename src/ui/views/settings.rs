@@ -2,8 +2,8 @@ use crate::config::APP_VERSION;
 use crate::i18n::{Lang, Strings, fit_label};
 use crate::ui::app::{BackPaintApp, NavPage};
 use crate::ui::components::{
-    badge, brand_amber, brand_border, brand_card_bg, card, page_header, primary_action_pill,
-    section_title,
+    RADIUS_CARD, badge, brand_amber, brand_border, brand_card_bg, card, chip_pill, page_header,
+    primary_action_pill, section_title,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -45,12 +45,15 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(
             h_flex()
                 .justify_between()
                 .items_center()
+                .gap_3()
                 .child(page_header(s.nav_settings, s.settings_subtitle, cx))
                 .child(primary_action_pill(
                     "settings_save",
@@ -60,7 +63,49 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     }),
                 )),
         )
-        // Language selector (instant switch, zero restart)
+        // Language
+        .child(
+            card(dark).child(
+                h_flex()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_3()
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w(px(220.))
+                            .gap_0p5()
+                            .child(section_title(s.language, cx))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(s.language_desc),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .flex_shrink_0()
+                            .gap_1p5()
+                            .flex_wrap()
+                            .children(Lang::ALL.iter().copied().map(|(code, label)| {
+                                let active = app.cfg.language.eq_ignore_ascii_case(code);
+                                chip_pill(
+                                    SharedString::from(format!("lang_{code}")),
+                                    label,
+                                    active,
+                                    dark,
+                                    cx,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.set_language(code, cx);
+                                    }),
+                                )
+                            })),
+                    ),
+            ),
+        )
+        // Anti-Back-Pain Reminders
         .child(
             card(dark)
                 .child(
@@ -71,59 +116,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .gap_3()
                         .child(
                             v_flex()
-                                .gap_0p5()
-                                .child(section_title(s.language, cx))
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(s.language_desc),
-                                ),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_1p5()
-                                .flex_wrap()
-                                .children(Lang::ALL.iter().copied().map(|(code, label)| {
-                                    let active = app.cfg.language.eq_ignore_ascii_case(code);
-                                    if active {
-                                        div()
-                                            .id(SharedString::from(format!("lang_{code}")))
-                                            .cursor_pointer()
-                                            .px_3()
-                                            .py_1()
-                                            .rounded(px(7.))
-                                            .bg(brand_amber())
-                                            .text_xs()
-                                            .font_weight(FontWeight::BOLD)
-                                            .text_color(rgb(0x0f172a))
-                                            .child(label)
-                                            .into_any_element()
-                                    } else {
-                                        Button::new(SharedString::from(format!("lang_{code}")))
-                                            .small()
-                                            .outline()
-                                            .label(label)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.set_language(code, cx);
-                                            }))
-                                            .into_any_element()
-                                    }
-                                })),
-                        ),
-                ),
-        )
-        // Anti-Back-Pain Reminders card
-        .child(
-            card(dark)
-                .child(
-                    h_flex()
-                        .justify_between()
-                        .items_center()
-                        .flex_wrap()
-                        .gap_2()
-                        .child(
-                            v_flex()
+                                .flex_1()
+                                .min_w(px(220.))
                                 .gap_0p5()
                                 .child(section_title(s.section_reminders, cx))
                                 .child(
@@ -135,12 +129,14 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         )
                         .child(
                             h_flex()
-                                .gap_2()
+                                .flex_shrink_0()
+                                .gap_3()
                                 .items_center()
                                 .child(
                                     Button::new("btn_preview_reminder")
                                         .outline()
                                         .small()
+                                        .icon(IconName::Eye)
                                         .label(s.preview_reminder)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.trigger_reminder_now(true, cx);
@@ -163,37 +159,22 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .gap_1p5()
                         .flex_wrap()
                         .children(REMINDER_INTERVALS.into_iter().map(|(mins, label)| {
-                            let active = app.cfg.reminder_interval_minutes == mins;
-                            let id = SharedString::from(format!("rem_iv_{mins}"));
-                            if active {
-                                div()
-                                    .id(id)
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(7.))
-                                    .bg(brand_amber())
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0f172a))
-                                    .child(label)
-                                    .into_any_element()
-                            } else {
-                                Button::new(id)
-                                    .small()
-                                    .outline()
-                                    .label(label)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cfg.reminder_interval_minutes = mins;
-                                        let _ = this.cfg.save();
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            }
+                            chip_pill(
+                                SharedString::from(format!("rem_iv_{mins}")),
+                                label,
+                                app.cfg.reminder_interval_minutes == mins,
+                                dark,
+                                cx,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.cfg.reminder_interval_minutes = mins;
+                                    let _ = this.cfg.save();
+                                    cx.notify();
+                                }),
+                            )
                         })),
                 ),
         )
-        // Desktop Tweaks (non-Windhawk)
+        // Desktop Tweaks
         .child(
             card(dark)
                 .child(
@@ -215,9 +196,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         ),
                 )
                 .child(
-                    h_flex()
-                        .gap_4()
-                        .flex_wrap()
+                    v_flex()
+                        .gap_2()
                         .child(
                             Switch::new("sw_tod_filter")
                                 .checked(app.cfg.time_of_day_filter)
@@ -242,9 +222,12 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .when(app.cfg.overlay_enabled, |el| {
                     el.child(
                         h_flex()
-                            .gap_4()
+                            .gap_5()
                             .flex_wrap()
-                            .pl_2()
+                            .pl_4()
+                            .pt_1()
+                            .border_t_1()
+                            .border_color(brand_border(dark))
                             .child(
                                 Switch::new("sw_ov_clock")
                                     .checked(app.cfg.overlay_show_clock)
@@ -278,30 +261,31 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     )
                 }),
         )
-        // Basic source & personal folder
+        // Wallpaper & Local Folder
         .child(
             card(dark)
                 .child(section_title(s.section_source, cx))
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_2()
                         .items_end()
                         .child(
-                            div().flex_1().child(
-                                v_flex()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .child(s.local_folder_label),
-                                    )
-                                    .child(Input::new(&app.local_folder_input)),
-                            ),
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(s.local_folder_label),
+                                )
+                                .child(Input::new(&app.local_folder_input)),
                         )
                         .child(
                             Button::new("browse_local")
                                 .outline()
+                                .flex_shrink_0()
                                 .icon(IconName::FolderOpen)
                                 .label(s.choose_folder)
                                 .on_click(cx.listener(|this, _, window, cx| {
@@ -329,8 +313,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 )
                 .child(
                     h_flex()
-                        .gap_4()
+                        .gap_5()
                         .flex_wrap()
+                        .pt_1()
                         .child(
                             Switch::new("sw_local_random")
                                 .checked(app.cfg.local_random)
@@ -360,7 +345,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         ),
                 ),
         )
-        // Display & personalisation
+        // Display & Theme
         .child(
             card(dark)
                 .child(section_title(s.section_display, cx))
@@ -370,38 +355,24 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .flex_wrap()
                         .items_center()
                         .children(FITS.into_iter().map(|fit| {
-                            let active = app.cfg.fit_style == fit;
-                            let lbl = fit_label(fit, lang);
-                            if active {
-                                div()
-                                    .id(SharedString::from(format!("fit_{fit}")))
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(7.))
-                                    .bg(brand_amber())
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0f172a))
-                                    .child(lbl)
-                                    .into_any_element()
-                            } else {
-                                Button::new(SharedString::from(format!("fit_{fit}")))
-                                    .small()
-                                    .outline()
-                                    .label(lbl)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cfg.fit_style = fit.to_string();
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            }
+                            chip_pill(
+                                SharedString::from(format!("fit_{fit}")),
+                                fit_label(fit, lang),
+                                app.cfg.fit_style == fit,
+                                dark,
+                                cx,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.cfg.fit_style = fit.to_string();
+                                    cx.notify();
+                                }),
+                            )
                         })),
                 )
                 .child(
                     h_flex()
-                        .gap_4()
+                        .gap_5()
                         .flex_wrap()
+                        .pt_1()
                         .child(
                             Switch::new("sw_lock")
                                 .checked(app.cfg.set_lock_screen)
@@ -431,7 +402,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         ),
                 ),
         )
-        // Auto-change & pause
+        // Auto-Change & Smart Pause
         .child(
             card(dark)
                 .child(section_title(s.section_schedule, cx))
@@ -440,43 +411,30 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .gap_1p5()
                         .flex_wrap()
                         .children(INTERVALS.into_iter().map(|(mins, raw_lbl)| {
-                            let active = app.cfg.interval_minutes == mins;
                             let lbl = if mins == 0 {
                                 s.interval_on_startup
                             } else {
                                 raw_lbl
                             };
-                            if active {
-                                div()
-                                    .id(SharedString::from(format!("iv_{mins}")))
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(7.))
-                                    .bg(brand_amber())
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0f172a))
-                                    .child(lbl)
-                                    .into_any_element()
-                            } else {
-                                Button::new(SharedString::from(format!("iv_{mins}")))
-                                    .small()
-                                    .outline()
-                                    .label(lbl)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cfg.interval_minutes = mins;
-                                        this.cfg.internal_interval_minutes = mins.max(0) as u32;
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            }
+                            chip_pill(
+                                SharedString::from(format!("iv_{mins}")),
+                                lbl,
+                                app.cfg.interval_minutes == mins,
+                                dark,
+                                cx,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.cfg.interval_minutes = mins;
+                                    this.cfg.internal_interval_minutes = mins.max(0) as u32;
+                                    cx.notify();
+                                }),
+                            )
                         })),
                 )
                 .child(
                     h_flex()
-                        .gap_4()
+                        .gap_5()
                         .flex_wrap()
+                        .pt_1()
                         .child(
                             Switch::new("sw_pause_bat")
                                 .checked(app.cfg.pause_on_battery_low)
@@ -497,7 +455,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         ),
                 ),
         )
-        // Effects
+        // Image Effects
         .child(
             card(dark)
                 .child(
@@ -518,12 +476,24 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(
                     h_flex()
                         .gap_5()
-                        .child(slider_row(format!("{}: {blur_val:.1}", s.blur_label), Slider::new(&app.blur_slider), cx))
-                        .child(slider_row(format!("{}: {dim_pct:.0}%", s.dim_label), Slider::new(&app.dim_slider), cx))
-                        .child(slider_row(format!("{}: {vig_pct:.0}%", s.vignette_label), Slider::new(&app.vignette_slider), cx)),
+                        .child(slider_row(
+                            format!("{}: {blur_val:.1}", s.blur_label),
+                            Slider::new(&app.blur_slider),
+                            cx,
+                        ))
+                        .child(slider_row(
+                            format!("{}: {dim_pct:.0}%", s.dim_label),
+                            Slider::new(&app.dim_slider),
+                            cx,
+                        ))
+                        .child(slider_row(
+                            format!("{}: {vig_pct:.0}%", s.vignette_label),
+                            Slider::new(&app.vignette_slider),
+                            cx,
+                        )),
                 ),
         )
-        // Self-update card
+        // Updates
         .child({
             let avail = app.available_update.clone();
             let checking = app.update_checking;
@@ -540,7 +510,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     .gap_3()
                     .child(
                         v_flex()
-                            .gap_1()
+                            .gap_0p5()
                             .child(
                                 h_flex()
                                     .gap_2()
@@ -611,8 +581,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
             div()
                 .id("open_advanced_card")
                 .cursor_pointer()
-                .p_4()
-                .rounded(px(12.))
+                .p_3p5()
+                .rounded(px(RADIUS_CARD))
                 .bg(brand_card_bg(dark))
                 .border_1()
                 .border_color(brand_border(dark))
@@ -638,7 +608,11 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         )
 }
 
-fn slider_row(label: impl Into<SharedString>, slider: impl IntoElement, cx: &App) -> impl IntoElement {
+fn slider_row(
+    label: impl Into<SharedString>,
+    slider: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     v_flex()
         .flex_1()
         .gap_1p5()

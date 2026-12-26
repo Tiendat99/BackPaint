@@ -74,33 +74,41 @@ impl ReminderKind {
 #[derive(Debug, Clone)]
 pub struct ReminderPopup {
     pub message: &'static str,
-    pub sticker_path: PathBuf,
+    pub gif_path: PathBuf,
+    pub png_path: PathBuf,
     pub duration_secs: u64,
 }
 
 impl ReminderPopup {
     pub fn new(kind: ReminderKind, lang: Lang) -> Self {
-        let sticker_path = ensure_sticker_files(kind);
+        let (gif_path, png_path) = ensure_sticker_files(kind);
         Self {
             message: kind.message(lang),
-            sticker_path,
+            gif_path,
+            png_path,
             duration_secs: 8,
         }
     }
 }
 
-/// Extract embedded sticker GIF/PNG lazily into app data dir for GPUI / OS notifications.
-pub fn ensure_sticker_files(kind: ReminderKind) -> PathBuf {
+fn write_if_changed(path: &PathBuf, bytes: &[u8]) {
+    let needs_write = match std::fs::read(path) {
+        Ok(existing) => existing != bytes,
+        Err(_) => true,
+    };
+    if needs_write {
+        let _ = std::fs::write(path, bytes);
+    }
+}
+
+/// Extract embedded sticker GIF/PNG into app data dir (updating stale copies automatically).
+pub fn ensure_sticker_files(kind: ReminderKind) -> (PathBuf, PathBuf) {
     let dir = logger::ensure_dir(&logger::app_data_dir().join("stickers"));
     let gif_path = dir.join(format!("{}.gif", kind.key()));
     let png_path = dir.join(format!("{}.png", kind.key()));
-    if !gif_path.exists() {
-        let _ = std::fs::write(&gif_path, kind.gif_bytes());
-    }
-    if !png_path.exists() {
-        let _ = std::fs::write(&png_path, kind.png_bytes());
-    }
-    png_path
+    write_if_changed(&gif_path, kind.gif_bytes());
+    write_if_changed(&png_path, kind.png_bytes());
+    (gif_path, png_path)
 }
 
 /// Returns `true` only when reminders are enabled and the user is NOT in a
@@ -117,7 +125,7 @@ pub fn should_fire_reminder(elapsed_minutes: u32, cfg: &AppConfig) -> bool {
     can_show_reminder(cfg) && elapsed_minutes >= cfg.reminder_interval_minutes
 }
 
-/// Show a non-intrusive native corner notification/toast when the app is minimized.
+/// Show a non-intrusive native corner notification/toast (CLI fallback when GUI isn't running).
 /// Never steals focus, never interrupts fullscreen games.
 pub fn show_native_reminder(popup: &ReminderPopup) {
     if logger::should_skip_os() || guards::is_fullscreen_active() {
@@ -141,10 +149,19 @@ pub fn show_native_reminder(popup: &ReminderPopup) {
 
     #[cfg(target_os = "linux")]
     {
-        let icon = popup.sticker_path.to_string_lossy().to_string();
+        let icon = popup.png_path.to_string_lossy().to_string();
         let ms = (popup.duration_secs * 1000).to_string();
         let _ = std::process::Command::new("notify-send")
-            .args(["-a", APP_DISPLAY_NAME, "-t", &ms, "-i", &icon, APP_DISPLAY_NAME, popup.message])
+            .args([
+                "-a",
+                APP_DISPLAY_NAME,
+                "-t",
+                &ms,
+                "-i",
+                &icon,
+                APP_DISPLAY_NAME,
+                popup.message,
+            ])
             .spawn();
     }
 }

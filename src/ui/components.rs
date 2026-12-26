@@ -2,7 +2,17 @@ use crate::image_ops::parse_hex_color;
 use crate::ui::app::BackPaintApp;
 use gpui_kit::component::theme::ActiveTheme as _;
 use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
+
+// Restrained border-radius design tokens (crisp & modern, zero corner clipping)
+pub const RADIUS_CARD: f32 = 6.0;
+pub const RADIUS_PREVIEW: f32 = 3.0;
+pub const RADIUS_CONTROL: f32 = 4.0;
+pub const RADIUS_BADGE: f32 = 3.0;
+pub const RADIUS_LOGO: f32 = 4.0;
+pub const RADIUS_OVERLAY: f32 = 6.0;
+pub const RADIUS_STICKER: f32 = 4.0;
 
 // Back Pain't brand palette derived directly from assets/app.ico
 pub fn brand_amber() -> Hsla {
@@ -15,9 +25,9 @@ pub fn brand_amber_hover() -> Hsla {
 
 pub fn brand_amber_soft(dark: bool) -> Hsla {
     if dark {
-        rgba(0xf59e0b2e).into()
+        rgba(0xf59e0b24).into()
     } else {
-        rgba(0xf59e0b26).into()
+        rgba(0xf59e0b1f).into()
     }
 }
 
@@ -47,7 +57,7 @@ pub fn brand_card_bg(dark: bool) -> Hsla {
 
 pub fn brand_border(dark: bool) -> Hsla {
     if dark {
-        rgb(0x334155).into()
+        rgb(0x2d3b4f).into()
     } else {
         rgb(0xe2e8f0).into()
     }
@@ -57,11 +67,15 @@ pub fn brand_dark_text() -> Hsla {
     rgb(0x0f172a).into()
 }
 
-/// Extract the embedded 128×128 brand PNG once into app data dir for crisp sidebar display.
+/// Extract the embedded 128x128 brand PNG into app data dir, refreshing if bytes changed.
 pub fn ensure_brand_logo_path() -> std::path::PathBuf {
     const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo_128.png");
     let path = crate::logger::app_data_dir().join("logo_128.png");
-    if !path.exists() {
+    let needs_write = match std::fs::read(&path) {
+        Ok(existing) => existing != LOGO_PNG,
+        Err(_) => true,
+    };
+    if needs_write {
         let _ = std::fs::write(&path, LOGO_PNG);
     }
     path
@@ -73,17 +87,18 @@ pub fn page_header(
     cx: &App,
 ) -> impl IntoElement {
     v_flex()
-        .gap_1()
+        .gap_0p5()
+        .min_w_0()
         .child(
             div()
-                .text_xl()
+                .text_lg()
                 .font_weight(FontWeight::BOLD)
                 .text_color(cx.theme().foreground)
                 .child(title.into()),
         )
         .child(
             div()
-                .text_sm()
+                .text_xs()
                 .text_color(cx.theme().muted_foreground)
                 .child(subtitle.into()),
         )
@@ -91,9 +106,9 @@ pub fn page_header(
 
 pub fn card(dark: bool) -> Div {
     v_flex()
-        .p_4()
-        .gap_3()
-        .rounded(px(12.))
+        .p_3p5()
+        .gap_2p5()
+        .rounded(px(RADIUS_CARD))
         .bg(brand_card_bg(dark))
         .border_1()
         .border_color(brand_border(dark))
@@ -103,7 +118,13 @@ pub fn section_title(text: impl Into<SharedString>, cx: &App) -> impl IntoElemen
     h_flex()
         .items_center()
         .gap_2()
-        .child(div().w(px(3.)).h(px(14.)).rounded(px(2.)).bg(brand_amber()))
+        .child(
+            div()
+                .w(px(3.))
+                .h(px(13.))
+                .rounded(px(1.5))
+                .bg(brand_amber()),
+        )
         .child(
             div()
                 .text_sm()
@@ -115,9 +136,9 @@ pub fn section_title(text: impl Into<SharedString>, cx: &App) -> impl IntoElemen
 
 pub fn badge(text: impl Into<SharedString>, dark: bool) -> impl IntoElement {
     div()
-        .px_2()
+        .px_1p5()
         .py_0p5()
-        .rounded(px(6.))
+        .rounded(px(RADIUS_BADGE))
         .bg(brand_amber_soft(dark))
         .border_1()
         .border_color(rgba(0xf59e0b55))
@@ -139,9 +160,10 @@ pub fn primary_action_pill(
     div()
         .id(id.into())
         .cursor_pointer()
+        .flex_shrink_0()
+        .h(px(28.))
         .px_3p5()
-        .py_1p5()
-        .rounded(px(8.))
+        .rounded(px(RADIUS_CONTROL))
         .bg(brand_amber())
         .hover(|s| s.bg(brand_amber_hover()))
         .text_xs()
@@ -155,7 +177,51 @@ pub fn primary_action_pill(
         .child(label.into())
 }
 
-pub fn color_swatch(hex: String, dark: bool, cx: &mut Context<BackPaintApp>) -> impl IntoElement + use<> {
+/// Uniform-height selectable chip pill used across all filter/option groups.
+pub fn chip_pill(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    active: bool,
+    dark: bool,
+    cx: &App,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    div()
+        .id(id.into())
+        .cursor_pointer()
+        .flex_shrink_0()
+        .h(px(27.))
+        .px_2p5()
+        .rounded(px(RADIUS_CONTROL))
+        .border_1()
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .when(active, |el| {
+            el.bg(brand_amber())
+                .border_color(brand_amber())
+                .font_weight(FontWeight::BOLD)
+                .text_color(brand_dark_text())
+        })
+        .when(!active, |el| {
+            el.bg(brand_app_bg(dark))
+                .border_color(brand_border(dark))
+                .text_color(cx.theme().foreground)
+                .hover(|st| {
+                    st.border_color(rgba(0xf59e0b88))
+                        .bg(brand_amber_soft(dark))
+                })
+        })
+        .on_click(on_click)
+        .child(label.into())
+}
+
+pub fn color_swatch(
+    hex: String,
+    dark: bool,
+    cx: &mut Context<BackPaintApp>,
+) -> impl IntoElement + use<> {
     let rgb_val = parse_hex_color(&hex).unwrap_or((80, 90, 110));
     let (h, s, l) = rgb_to_hsl(rgb_val.0, rgb_val.1, rgb_val.2);
     let color = hsla(h, s, l, 1.0);
@@ -168,9 +234,9 @@ pub fn color_swatch(hex: String, dark: bool, cx: &mut Context<BackPaintApp>) -> 
         .cursor_pointer()
         .items_center()
         .gap_1p5()
-        .px_2p5()
+        .px_2()
         .py_1()
-        .rounded(px(8.))
+        .rounded(px(RADIUS_CONTROL))
         .bg(brand_app_bg(dark))
         .border_1()
         .border_color(brand_border(dark))
@@ -181,9 +247,9 @@ pub fn color_swatch(hex: String, dark: bool, cx: &mut Context<BackPaintApp>) -> 
         }))
         .child(
             div()
-                .w(px(14.))
-                .h(px(14.))
-                .rounded(px(4.))
+                .w(px(12.))
+                .h(px(12.))
+                .rounded(px(2.))
                 .bg(color)
                 .border_1()
                 .border_color(brand_border(dark)),

@@ -21,6 +21,8 @@ pub const LEGACY_TASK_NAMES: &[&str] = &[
 ];
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const TASK_NAME: &str = "BackPaint";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub const RUN_SUBKEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 const LEGACY_SIGNATURES: &[&str] = &[
@@ -381,9 +383,134 @@ pub fn cleanup_legacy_elevated() -> Result<String> {
     Err(anyhow!("Chỉ hỗ trợ trên Windows"))
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn parse_run_command(raw: &str) -> (String, String) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return (String::new(), String::new());
+    }
+    if let Some(after_open) = trimmed.strip_prefix('"')
+        && let Some(end_quote) = after_open.find('"')
+    {
+        let cmd = after_open[..end_quote].to_string();
+        let args = after_open[end_quote + 1..].trim().to_string();
+        return (cmd, args);
+    }
+    match trimmed.split_once(char::is_whitespace) {
+        Some((cmd, args)) => (cmd.to_string(), args.trim().to_string()),
+        None => (trimmed.to_string(), String::new()),
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn read_hkcu_run_value() -> String {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    let sub_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_READ,
+            &mut hkey,
+        )
+        .is_err()
+        {
+            return String::new();
+        }
+        let mut buf = vec![0u16; 1024];
+        let mut len = (buf.len() * 2) as u32;
+        let ok = RegQueryValueExW(
+            hkey,
+            w!("BackPaint"),
+            None,
+            None,
+            Some(buf.as_mut_ptr() as *mut u8),
+            Some(&mut len),
+        )
+        .is_ok();
+        let _ = RegCloseKey(hkey);
+        if !ok || len < 2 {
+            return String::new();
+        }
+        let u16_len = (len as usize / 2).min(buf.len());
+        String::from_utf16_lossy(&buf[..u16_len])
+            .trim_end_matches('\0')
+            .to_string()
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn write_hkcu_run_value(value: &str) -> Result<()> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
+    };
+    use windows::core::PCWSTR;
+
+    let sub_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = Default::default();
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            None,
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            None,
+            &mut hkey,
+            None,
+        )
+        .ok()
+        .map_err(|e| anyhow!("Cannot open HKCU Run key: {e}"))?;
+        set_reg_sz(hkey, Some("BackPaint"), value);
+        let _ = RegCloseKey(hkey);
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn delete_hkcu_run_value() {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_SET_VALUE, RegCloseKey, RegDeleteValueW, RegOpenKeyExW,
+    };
+    use windows::core::{PCWSTR, w};
+
+    let sub_w: Vec<u16> = RUN_SUBKEY.encode_utf16().chain(std::iter::once(0)).collect();
+    unsafe {
+        let mut hkey = Default::default();
+        if RegOpenKeyExW(
+            HKEY_CURRENT_USER,
+            PCWSTR(sub_w.as_ptr()),
+            Some(0),
+            KEY_SET_VALUE,
+            &mut hkey,
+        )
+        .is_ok()
+        {
+            let _ = RegDeleteValueW(hkey, w!("BackPaint"));
+            let _ = RegCloseKey(hkey);
+        }
+    }
+}
+
 #[cfg(target_os = "windows")]
 pub fn get_task_info() -> TaskInfo {
     let mut info = TaskInfo::default();
+    let run_cmd = read_hkcu_run_value();
+    if !run_cmd.is_empty() {
+        let (cmd, args) = parse_run_command(&run_cmd);
+        info.exists = true;
+        info.command = cmd;
+        info.arguments = args;
+        return info;
+    }
+
     let xml = run_hidden_capture("schtasks.exe", &["/Query", "/TN", TASK_NAME, "/XML"]);
     if !xml.to_ascii_lowercase().contains("<task") {
         return info;
@@ -393,8 +520,8 @@ pub fn get_task_info() -> TaskInfo {
     info.arguments = extract_xml_tag(&xml, "Arguments");
     info.interval = extract_xml_tag(&xml, "Interval");
     info.delay = extract_xml_tag(&xml, "Delay");
-    info.disallow_on_batteries = extract_xml_tag(&xml, "DisallowStartIfOnBatteries")
-        .eq_ignore_ascii_case("true");
+    info.disallow_on_batteries =
+        extract_xml_tag(&xml, "DisallowStartIfOnBatteries").eq_ignore_ascii_case("true");
     info
 }
 
@@ -523,29 +650,17 @@ pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32
 }
 
 #[cfg(target_os = "windows")]
-pub fn install_or_update_task(interval_minutes: i32, logon_delay_seconds: i32) -> Result<String> {
-    let xml = build_task_xml(&exe_path_str(), interval_minutes, logon_delay_seconds);
-    let tmp = std::env::temp_dir().join(format!("BackPaint_{}.xml", uuid::Uuid::new_v4().simple()));
-
-    let mut utf16_bytes = vec![0xFFu8, 0xFEu8];
-    for u in xml.encode_utf16() {
-        utf16_bytes.extend_from_slice(&u.to_le_bytes());
-    }
-    std::fs::write(&tmp, utf16_bytes)?;
-
-    let res = run_schtasks_with_elevation(&[
-        "/Create",
-        "/TN",
-        TASK_NAME,
-        "/XML",
-        &tmp.to_string_lossy(),
-        "/F",
-    ]);
-    let _ = std::fs::remove_file(&tmp);
-    if res.is_ok() {
-        let _ = cleanup_legacy_non_elevated();
-    }
-    res
+pub fn install_or_update_task(_interval_minutes: i32, _logon_delay_seconds: i32) -> Result<String> {
+    let exe = exe_path_str();
+    let run_value = format!("\"{exe}\" --next");
+    write_hkcu_run_value(&run_value)?;
+    // Best-effort non-elevated cleanup of any old BackPaint scheduled task (never prompts UAC).
+    let _ = Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .creation_flags(0x0800_0000)
+        .output();
+    let _ = cleanup_legacy_non_elevated();
+    Ok("OK".to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -593,7 +708,12 @@ pub fn install_or_update_task(_interval_minutes: i32, _logon_delay_seconds: i32)
 
 #[cfg(target_os = "windows")]
 pub fn delete_task() -> Result<String> {
-    run_schtasks_with_elevation(&["/Delete", "/TN", TASK_NAME, "/F"])
+    delete_hkcu_run_value();
+    let _ = Command::new("schtasks.exe")
+        .args(["/Delete", "/TN", TASK_NAME, "/F"])
+        .creation_flags(0x0800_0000)
+        .output();
+    Ok("OK".to_string())
 }
 
 #[cfg(target_os = "macos")]
@@ -613,43 +733,6 @@ pub fn delete_task() -> Result<String> {
         let _ = std::fs::remove_file(path);
     }
     Ok("Autostart removed".to_string())
-}
-
-#[cfg(target_os = "windows")]
-fn run_schtasks_with_elevation(args: &[&str]) -> Result<String> {
-    let output = Command::new("schtasks.exe")
-        .args(args)
-        .creation_flags(0x0800_0000)
-        .output()?;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-    let combined = format!("{stdout}\n{stderr}").trim().to_string();
-
-    if output.status.success() {
-        return Ok(if combined.is_empty() { "OK".into() } else { combined });
-    }
-
-    if combined.to_ascii_lowercase().contains("access is denied") {
-        let joined = args
-            .iter()
-            .map(|a| {
-                if a.contains(' ') {
-                    format!("\"{a}\"")
-                } else {
-                    (*a).to_string()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" ");
-        let code = run_elevated("schtasks.exe", &joined)?;
-        if code == 0 {
-            return Ok("OK (elevated)".to_string());
-        }
-        return Err(anyhow!("schtasks exit {code}"));
-    }
-
-    Err(anyhow!("{}", if combined.is_empty() { "schtasks failed".into() } else { combined }))
 }
 
 #[cfg(target_os = "windows")]
@@ -849,5 +932,18 @@ mod tests {
 
         let unrelated_xml = r#"<Task><RegistrationInfo><Description>Backup script</Description></RegistrationInfo><Actions><Exec><Command>"C:\Tools\backup.exe"</Command></Exec></Actions></Task>"#;
         assert!(!is_legacy_task_xml("AutoWallpaper", unrelated_xml));
+    }
+
+    #[test]
+    fn parses_hkcu_run_commands() {
+        assert_eq!(
+            parse_run_command(r#""C:\My Apps\BackPaint.exe" --next"#),
+            (r"C:\My Apps\BackPaint.exe".to_string(), "--next".to_string())
+        );
+        assert_eq!(
+            parse_run_command(r"C:\BackPaint.exe --next --force"),
+            (r"C:\BackPaint.exe".to_string(), "--next --force".to_string())
+        );
+        assert_eq!(parse_run_command(""), (String::new(), String::new()));
     }
 }

@@ -1,6 +1,5 @@
 use crate::config::{APP_DISPLAY_NAME, APP_VERSION};
 use crate::i18n::Strings;
-use crate::os::integration;
 use crate::ui::app::{BackPaintApp, NavPage};
 use crate::ui::components::{
     badge, brand_border, card, page_header, primary_action_pill, section_title,
@@ -11,7 +10,7 @@ use gpui_kit::component::input::Input;
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::switch::Switch;
 use gpui_kit::component::theme::ActiveTheme as _;
-use gpui_kit::component::{Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
@@ -19,18 +18,22 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
     let s = Strings::get(app.cfg.lang());
     let dark = app.dark_mode;
     let snap = app.integration.clone();
+    let int_busy = app.integration_busy;
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(
             h_flex()
                 .justify_between()
                 .items_center()
+                .gap_3()
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_2p5()
                         .items_center()
                         .child(
                             Button::new("adv_back")
@@ -58,12 +61,14 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(section_title(s.section_os_integration, cx))
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_2p5()
                         .items_end()
                         .child(
-                            div()
-                                .flex_1()
-                                .child(field_row(s.menu_label_field, Input::new(&app.menu_label_input), cx)),
+                            div().flex_1().min_w_0().child(field_row(
+                                s.menu_label_field,
+                                Input::new(&app.menu_label_input),
+                                cx,
+                            )),
                         )
                         .child(badge(
                             if snap.menu_matches {
@@ -79,17 +84,15 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                             Button::new("btn_menu_toggle")
                                 .outline()
                                 .small()
-                                .label(if snap.menu_matches { s.remove } else { s.enable })
+                                .flex_shrink_0()
+                                .disabled(int_busy)
+                                .label(if snap.menu_matches {
+                                    s.remove
+                                } else {
+                                    s.enable
+                                })
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.sync_inputs_to_cfg(cx);
-                                    if this.integration.menu_matches {
-                                        let _ = integration::remove_menu_hkcu();
-                                    } else {
-                                        let _ = this.cfg.save();
-                                        let _ = integration::install_menu_hkcu(&this.cfg.menu_label);
-                                    }
-                                    this.spawn_integration_refresh();
-                                    cx.notify();
+                                    this.spawn_toggle_menu(cx);
                                 })),
                         ),
                 )
@@ -107,6 +110,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                             .child(
                                 div()
                                     .flex_1()
+                                    .min_w_0()
                                     .text_xs()
                                     .text_color(cx.theme().warning)
                                     .child(details),
@@ -115,26 +119,11 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 Button::new("btn_clean_old_menu")
                                     .outline()
                                     .small()
+                                    .flex_shrink_0()
+                                    .disabled(int_busy)
                                     .label(s.cleanup)
                                     .on_click(cx.listener(|this, _, _, cx| {
-                                        let report = integration::cleanup_legacy_non_elevated();
-                                        if report.has_remaining() {
-                                            match integration::cleanup_legacy_elevated() {
-                                                Ok(m) => {
-                                                    this.status_is_error = false;
-                                                    this.status_message = m;
-                                                }
-                                                Err(e) => {
-                                                    this.status_is_error = true;
-                                                    this.status_message = e.to_string();
-                                                }
-                                            }
-                                        } else {
-                                            this.status_is_error = false;
-                                            this.status_message = "OK".to_string();
-                                        }
-                                        this.spawn_integration_refresh();
-                                        cx.notify();
+                                        this.spawn_cleanup_legacy(cx);
                                     })),
                             ),
                     )
@@ -166,19 +155,19 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .child(
                             h_flex()
                                 .gap_2()
+                                .flex_shrink_0()
                                 .child(
                                     Button::new("btn_task_save")
                                         .outline()
                                         .small()
-                                        .label(if snap.task_matches { s.update } else { s.enable })
+                                        .disabled(int_busy)
+                                        .label(if snap.task_matches {
+                                            s.update
+                                        } else {
+                                            s.enable
+                                        })
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.cfg.save();
-                                            let _ = integration::install_or_update_task(
-                                                this.cfg.interval_minutes,
-                                                this.cfg.logon_delay_seconds,
-                                            );
-                                            this.spawn_integration_refresh();
-                                            cx.notify();
+                                            this.spawn_enable_autostart(cx);
                                         })),
                                 )
                                 .when(snap.task_exists, |el| {
@@ -186,11 +175,10 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         Button::new("btn_task_del")
                                             .outline()
                                             .small()
+                                            .disabled(int_busy)
                                             .label(s.disable)
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                let _ = integration::delete_task();
-                                                this.spawn_integration_refresh();
-                                                cx.notify();
+                                                this.spawn_disable_autostart(cx);
                                             })),
                                     )
                                 }),
@@ -214,9 +202,21 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().child(field_row(s.hotkey_next_label, Input::new(&app.hotkey_next_input), cx)))
-                        .child(div().flex_1().child(field_row(s.hotkey_prev_label, Input::new(&app.hotkey_prev_input), cx)))
-                        .child(div().flex_1().child(field_row(s.resolution_label, Input::new(&app.resolution_input), cx))),
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            s.hotkey_next_label,
+                            Input::new(&app.hotkey_next_input),
+                            cx,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            s.hotkey_prev_label,
+                            Input::new(&app.hotkey_prev_input),
+                            cx,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            s.resolution_label,
+                            Input::new(&app.resolution_input),
+                            cx,
+                        ))),
                 ),
         )
         // Optional access keys
@@ -232,9 +232,21 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(
                     h_flex()
                         .gap_3()
-                        .child(div().flex_1().child(field_row("Wallhaven", Input::new(&app.wallhaven_key_input), cx)))
-                        .child(div().flex_1().child(field_row("NASA", Input::new(&app.nasa_key_input), cx)))
-                        .child(div().flex_1().child(field_row("Unsplash", Input::new(&app.unsplash_key_input), cx))),
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            "Wallhaven",
+                            Input::new(&app.wallhaven_key_input),
+                            cx,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            "NASA",
+                            Input::new(&app.nasa_key_input),
+                            cx,
+                        )))
+                        .child(div().flex_1().min_w_0().child(field_row(
+                            "Unsplash",
+                            Input::new(&app.unsplash_key_input),
+                            cx,
+                        ))),
                 ),
         )
         // Post-change script
@@ -243,13 +255,14 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(section_title(s.section_hook, cx))
                 .child(
                     h_flex()
-                        .gap_3()
+                        .gap_2p5()
                         .items_end()
-                        .child(div().flex_1().child(Input::new(&app.hook_script_input)))
+                        .child(div().flex_1().min_w_0().child(Input::new(&app.hook_script_input)))
                         .child(
                             Button::new("browse_hook")
                                 .outline()
                                 .small()
+                                .flex_shrink_0()
                                 .label(s.choose_file)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     if let Some(file) = rfd::FileDialog::new()
@@ -313,7 +326,11 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         )
 }
 
-fn field_row(label: impl Into<SharedString>, input: impl IntoElement, cx: &App) -> impl IntoElement {
+fn field_row(
+    label: impl Into<SharedString>,
+    input: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
     v_flex()
         .gap_1()
         .child(

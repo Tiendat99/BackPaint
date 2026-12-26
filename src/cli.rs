@@ -49,7 +49,7 @@ fn write_stdout_line(text: &str) {
             ATTACH_PARENT_PROCESS, AttachConsole, GetStdHandle, STD_OUTPUT_HANDLE,
         };
         let std_out = GetStdHandle(STD_OUTPUT_HANDLE);
-        if std_out.is_err() || std_out.unwrap().is_invalid() {
+        if !matches!(std_out, Ok(h) if !h.is_invalid()) {
             let _ = AttachConsole(ATTACH_PARENT_PROCESS);
         }
     }
@@ -92,6 +92,40 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
                 write_stdout_line(&res.message);
             }
             Some(if res.success { 0 } else { 1 })
+        }
+        "--favorite" | "/favorite" => {
+            let wp = logger::wallpaper_path();
+            let cur = history::get_current();
+            match history::save_favorite(&wp, cur.as_ref()) {
+                Ok(dst) => {
+                    write_stdout_line(&format!("Saved favorite: {}", dst.display()));
+                    Some(0)
+                }
+                Err(e) => {
+                    write_stdout_line(&format!("Could not save favorite: {e}"));
+                    Some(1)
+                }
+            }
+        }
+        "--toggle-icons" | "/toggle-icons" => {
+            let ok = crate::os::desktop_tweaks::toggle_desktop_icons();
+            if ok {
+                write_stdout_line("Desktop icons toggled.");
+                Some(0)
+            } else {
+                write_stdout_line("Could not toggle desktop icons.");
+                Some(1)
+            }
+        }
+        "--remind" | "/remind" => {
+            let cfg = AppConfig::load();
+            let popup = crate::os::reminder_overlay::ReminderPopup::new(
+                crate::os::reminder_overlay::ReminderKind::random(),
+                cfg.lang(),
+            );
+            crate::os::reminder_overlay::show_native_reminder(&popup);
+            write_stdout_line(popup.message);
+            Some(0)
         }
         "--apply" | "/apply" => {
             let Some(path_str) = args.get(1) else {

@@ -2,7 +2,8 @@ use crate::history;
 use crate::i18n::Strings;
 use crate::ui::app::{BackPaintApp, LibraryTab, friendly_source_label};
 use crate::ui::components::{
-    badge, brand_amber, brand_app_bg, brand_border, brand_card_bg, card, page_header,
+    RADIUS_CARD, badge, brand_amber, brand_app_bg, brand_border, brand_card_bg, card, chip_pill,
+    page_header,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -23,38 +24,42 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(page_header(s.nav_library, s.library_subtitle, cx))
         .child(
             h_flex()
                 .justify_between()
                 .items_center()
+                .flex_wrap()
+                .gap_2()
                 .child(
                     h_flex()
-                        .gap_2()
-                        .child(
-                            tab_chip(
-                                "lib_tab_hist",
-                                format!("{} ({})", s.tab_history, hist_items.len()),
-                                tab == LibraryTab::History,
-                                cx.listener(|this, _, _, cx| {
-                                    this.library_tab = LibraryTab::History;
-                                    cx.notify();
-                                }),
-                            ),
-                        )
-                        .child(
-                            tab_chip(
-                                "lib_tab_fav",
-                                format!("{} ({})", s.tab_favorites, fav_files.len()),
-                                tab == LibraryTab::Favorites,
-                                cx.listener(|this, _, _, cx| {
-                                    this.library_tab = LibraryTab::Favorites;
-                                    cx.notify();
-                                }),
-                            ),
-                        ),
+                        .gap_1p5()
+                        .child(chip_pill(
+                            "lib_tab_hist",
+                            format!("{} ({})", s.tab_history, hist_items.len()),
+                            tab == LibraryTab::History,
+                            dark,
+                            cx,
+                            cx.listener(|this, _, _, cx| {
+                                this.library_tab = LibraryTab::History;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(chip_pill(
+                            "lib_tab_fav",
+                            format!("{} ({})", s.tab_favorites, fav_files.len()),
+                            tab == LibraryTab::Favorites,
+                            dark,
+                            cx,
+                            cx.listener(|this, _, _, cx| {
+                                this.library_tab = LibraryTab::Favorites;
+                                cx.notify();
+                            }),
+                        )),
                 )
                 .child(
                     Button::new("lib_open_favs")
@@ -82,14 +87,14 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_3()
+                        .gap_2p5()
                         .children(hist_items.into_iter().enumerate().rev().map(|(idx, entry)| {
                             let img_path = history::entry_image_path(&entry);
                             let is_cur = idx as i32 == hist_cur;
                             let display_title = friendly_source_label(&entry.source_label, lang);
                             v_flex()
-                                .w(px(258.))
-                                .rounded(px(10.))
+                                .w(px(262.))
+                                .rounded(px(RADIUS_CARD))
                                 .overflow_hidden()
                                 .bg(brand_card_bg(dark))
                                 .border_1()
@@ -101,7 +106,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(145.))
+                                        .h(px(148.))
                                         .bg(brand_app_bg(dark))
                                         .child(if img_path.exists() {
                                             img(img_path)
@@ -114,7 +119,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 )
                                 .child(
                                     v_flex()
-                                        .p_2p5()
+                                        .px_2p5()
+                                        .py_2()
                                         .gap_1p5()
                                         .child(
                                             div()
@@ -188,7 +194,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     div()
                         .flex()
                         .flex_wrap()
-                        .gap_3()
+                        .gap_2p5()
                         .children(fav_files.into_iter().enumerate().map(|(i, path)| {
                             let file_stem = path
                                 .file_stem()
@@ -199,8 +205,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                             let del_path = path.clone();
                             let label_for_apply = file_stem.clone();
                             v_flex()
-                                .w(px(258.))
-                                .rounded(px(10.))
+                                .w(px(262.))
+                                .rounded(px(RADIUS_CARD))
                                 .overflow_hidden()
                                 .bg(brand_card_bg(dark))
                                 .border_1()
@@ -208,19 +214,21 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .child(
                                     div()
                                         .w_full()
-                                        .h(px(145.))
+                                        .h(px(148.))
                                         .bg(brand_app_bg(dark))
                                         .child(img(path).size_full().object_fit(ObjectFit::Cover)),
                                 )
                                 .child(
                                     h_flex()
-                                        .p_2p5()
+                                        .px_2p5()
+                                        .py_2()
                                         .gap_2()
                                         .justify_between()
                                         .items_center()
                                         .child(
                                             div()
                                                 .flex_1()
+                                                .min_w_0()
                                                 .text_xs()
                                                 .truncate()
                                                 .child(file_stem),
@@ -269,34 +277,4 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 }
             }
         })
-}
-
-fn tab_chip(
-    id: &'static str,
-    label: String,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> AnyElement {
-    if active {
-        div()
-            .id(id)
-            .cursor_pointer()
-            .px_3()
-            .py_1p5()
-            .rounded(px(8.))
-            .bg(brand_amber())
-            .text_xs()
-            .font_weight(FontWeight::BOLD)
-            .text_color(rgb(0x0f172a))
-            .on_click(on_click)
-            .child(label)
-            .into_any_element()
-    } else {
-        Button::new(id)
-            .small()
-            .outline()
-            .label(label)
-            .on_click(on_click)
-            .into_any_element()
-    }
 }

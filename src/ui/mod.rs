@@ -1,17 +1,30 @@
 pub mod app;
 pub mod components;
+pub mod reminder_window;
 pub mod sidebar;
 pub mod views;
 
 pub use app::BackPaintApp;
 
-use crate::config::APP_DISPLAY_NAME;
+use gpui_kit::component::TitleBar;
 use gpui_kit::component::theme::{Theme, ThemeMode};
 use gpui_kit::*;
+use std::sync::Arc;
 
 pub fn apply_theme_mode(dark: bool, cx: &mut App) {
-    let mode = if dark { ThemeMode::Dark } else { ThemeMode::Light };
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
     Theme::change(mode, None, cx);
+}
+
+fn load_window_icon() -> Option<Arc<image::RgbaImage>> {
+    const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo_128.png");
+    image::load_from_memory(LOGO_PNG)
+        .ok()
+        .map(|im| Arc::new(im.to_rgba8()))
 }
 
 pub fn run_app() {
@@ -22,15 +35,13 @@ pub fn run_app() {
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
                     None,
-                    size(px(1140.), px(730.)),
+                    size(px(1100.), px(700.)),
                     cx,
                 ))),
-                window_min_size: Some(size(px(880.), px(580.))),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(APP_DISPLAY_NAME.into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
+                window_min_size: Some(size(px(860.), px(560.))),
+                window_decorations: Some(WindowDecorations::Client),
+                icon: load_window_icon(),
+                ..TitleBar::window_options()
             };
             gpui_kit::open_window(options, cx, |window, cx| {
                 cx.new(|cx| BackPaintApp::new(window, cx))

@@ -2,7 +2,7 @@ use crate::config::WallpaperSource;
 use crate::i18n::{Strings, fit_label, source_display_name};
 use crate::ui::app::{BackPaintApp, friendly_source_label};
 use crate::ui::components::{
-    badge, brand_amber, brand_app_bg, brand_border, card, color_swatch, page_header,
+    RADIUS_PREVIEW, badge, brand_app_bg, brand_border, card, chip_pill, color_swatch, page_header,
     primary_action_pill, section_title,
 };
 use gpui_kit::assets::IconName;
@@ -40,7 +40,9 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
 
     v_flex()
         .size_full()
-        .gap_4()
+        .min_h_0()
+        .gap_3()
+        .pb_4()
         .overflow_y_scrollbar()
         .child(
             h_flex()
@@ -61,8 +63,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(
                     div()
                         .w_full()
-                        .h(px(300.))
-                        .rounded(px(10.))
+                        .h(px(330.))
+                        .rounded(px(RADIUS_PREVIEW))
                         .overflow_hidden()
                         .bg(brand_app_bg(dark))
                         .border_1()
@@ -73,7 +75,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .child(match preview_path {
                             Some(path) => img(path)
                                 .size_full()
-                                .object_fit(ObjectFit::Cover)
+                                .object_fit(ObjectFit::Contain)
                                 .into_any_element(),
                             None => div()
                                 .text_sm()
@@ -91,16 +93,18 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .child(
                             v_flex()
                                 .gap_1()
-                                .child(
-                                    div()
-                                        .text_base()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(title_text),
-                                )
+                                .min_w_0()
                                 .child(
                                     h_flex()
                                         .gap_2()
                                         .items_center()
+                                        .flex_wrap()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(title_text),
+                                        )
                                         .child(badge(fit_text, dark))
                                         .when(app.cfg.time_of_day_filter, |el| {
                                             el.child(badge("Dynamic", dark))
@@ -114,13 +118,15 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         div()
                                             .text_xs()
                                             .text_color(cx.theme().muted_foreground)
+                                            .truncate()
                                             .child(copyright_text),
                                     )
                                 }),
                         )
                         .child(
                             h_flex()
-                                .gap_2()
+                                .gap_1p5()
+                                .flex_shrink_0()
                                 .flex_wrap()
                                 .items_center()
                                 .child(
@@ -128,7 +134,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .outline()
                                         .small()
                                         .icon(IconName::ArrowLeft)
-                                        .label(s.prev_short)
+                                        .tooltip(s.prev_short)
                                         .disabled(busy || !can_back)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.trigger_prev(cx);
@@ -146,7 +152,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .outline()
                                         .small()
                                         .icon(IconName::ArrowRight)
-                                        .label(s.next_short)
+                                        .tooltip(s.next_short)
                                         .disabled(busy || !can_fwd)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.trigger_forward(cx);
@@ -168,7 +174,6 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .outline()
                                         .small()
                                         .icon(IconName::Monitor)
-                                        .label(s.icons_short)
                                         .tooltip(s.toggle_desktop_icons)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.trigger_toggle_icons(cx);
@@ -192,9 +197,11 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         swatch_els.push(color_swatch(hex, dark, cx));
                     }
                     el.child(
-                        v_flex()
-                            .gap_1p5()
-                            .pt_2p5()
+                        h_flex()
+                            .gap_2()
+                            .pt_2()
+                            .items_center()
+                            .flex_wrap()
                             .border_t_1()
                             .border_color(brand_border(dark))
                             .child(
@@ -203,7 +210,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                     .text_color(cx.theme().muted_foreground)
                                     .child(s.palette_hint),
                             )
-                            .child(h_flex().gap_2().flex_wrap().children(swatch_els)),
+                            .children(swatch_els),
                     )
                 }),
         )
@@ -212,43 +219,25 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .child(section_title(s.default_source, cx))
                 .child(
                     h_flex()
-                        .gap_2()
+                        .gap_1p5()
                         .flex_wrap()
                         .children(WallpaperSource::all().iter().copied().map(|src| {
                             let is_active = src == active_source;
                             let lbl = source_display_name(src, lang);
-                            if is_active {
-                                div()
-                                    .id(SharedString::from(format!("qsrc_{}", src.as_i32())))
-                                    .cursor_pointer()
-                                    .px_3()
-                                    .py_1()
-                                    .rounded(px(7.))
-                                    .bg(brand_amber())
-                                    .text_xs()
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(0x0f172a))
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cfg.source = src.as_i32();
-                                        let _ = this.cfg.save();
-                                        cx.notify();
-                                    }))
-                                    .child(lbl)
-                                    .into_any_element()
-                            } else {
-                                Button::new(SharedString::from(format!("qsrc_{}", src.as_i32())))
-                                    .small()
-                                    .outline()
-                                    .label(lbl)
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.cfg.source = src.as_i32();
-                                        let _ = this.cfg.save();
-                                        this.status_is_error = false;
-                                        this.status_message = format!("→ {lbl}");
-                                        cx.notify();
-                                    }))
-                                    .into_any_element()
-                            }
+                            chip_pill(
+                                SharedString::from(format!("qsrc_{}", src.as_i32())),
+                                lbl,
+                                is_active,
+                                dark,
+                                cx,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.cfg.source = src.as_i32();
+                                    let _ = this.cfg.save();
+                                    this.status_is_error = false;
+                                    this.status_message = format!("-> {lbl}");
+                                    cx.notify();
+                                }),
+                            )
                         })),
                 ),
         )

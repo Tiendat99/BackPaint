@@ -13,6 +13,14 @@ mod ui;
 mod updater;
 
 fn main() {
+    std::panic::set_hook(Box::new(|info| {
+        let loc = info
+            .location()
+            .map(|l| format!("{}:{}", l.file(), l.line()))
+            .unwrap_or_else(|| "unknown".to_string());
+        logger::error(&format!("PANIC at {loc}: {info}"));
+    }));
+
     let args: Vec<String> = std::env::args().skip(1).collect();
     if let Some(exit_code) = cli::handle_args(&args) {
         std::process::exit(exit_code);
