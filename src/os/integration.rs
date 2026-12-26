@@ -593,7 +593,7 @@ pub fn is_task_pointing_to_self(info: &TaskInfo) -> bool {
         && info.arguments.to_ascii_lowercase().contains("--next")
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn build_task_xml(exe: &str, interval_minutes: i32, logon_delay_seconds: i32) -> String {
     let escaped_exe = xml_escape(exe);
     let delay_xml = if logon_delay_seconds > 0 {
@@ -884,7 +884,7 @@ fn extract_xml_tag(xml: &str, tag: &str) -> String {
     xml[content_start..content_start + rel_end].trim().to_string()
 }
 
-#[cfg_attr(target_os = "linux", allow(dead_code))]
+#[cfg_attr(not(any(target_os = "macos", test)), allow(dead_code))]
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")

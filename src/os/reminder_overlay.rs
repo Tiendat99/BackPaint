@@ -75,6 +75,7 @@ impl ReminderKind {
 pub struct ReminderPopup {
     pub message: &'static str,
     pub gif_path: PathBuf,
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     pub png_path: PathBuf,
     pub duration_secs: u64,
 }
