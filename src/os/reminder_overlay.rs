@@ -114,14 +114,34 @@ fn write_if_changed(path: &Path, bytes: &[u8]) {
     }
 }
 
-/// Extract embedded sticker GIF/PNG into app data dir (updating stale copies automatically).
+fn sticker_cache_slot(kind: ReminderKind) -> &'static std::sync::OnceLock<(PathBuf, PathBuf)> {
+    use std::sync::OnceLock;
+    static POSTURE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    static STRETCH: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    static WATER: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    static BATHROOM: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    static EYES: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    match kind {
+        ReminderKind::Posture => &POSTURE,
+        ReminderKind::Stretch => &STRETCH,
+        ReminderKind::Water => &WATER,
+        ReminderKind::Bathroom => &BATHROOM,
+        ReminderKind::Eyes => &EYES,
+    }
+}
+
+/// Extract embedded sticker GIF/PNG into app data dir once per process (updating stale copies).
 pub fn ensure_sticker_files(kind: ReminderKind) -> (PathBuf, PathBuf) {
-    let dir = logger::ensure_dir(&logger::app_data_dir().join("stickers"));
-    let gif_path = dir.join(format!("{}.gif", kind.key()));
-    let png_path = dir.join(format!("{}.png", kind.key()));
-    write_if_changed(&gif_path, kind.gif_bytes());
-    write_if_changed(&png_path, kind.png_bytes());
-    (gif_path, png_path)
+    sticker_cache_slot(kind)
+        .get_or_init(|| {
+            let dir = logger::ensure_dir(&logger::app_data_dir().join("stickers"));
+            let gif_path = dir.join(format!("{}.gif", kind.key()));
+            let png_path = dir.join(format!("{}.png", kind.key()));
+            write_if_changed(&gif_path, kind.gif_bytes());
+            write_if_changed(&png_path, kind.png_bytes());
+            (gif_path, png_path)
+        })
+        .clone()
 }
 
 /// Returns `true` only when reminders are enabled and the user is NOT in a
@@ -135,6 +155,7 @@ pub fn can_show_reminder(cfg: &AppConfig) -> bool {
 }
 
 /// Returns `true` when enough time has elapsed to show a reminder.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn should_fire_reminder(elapsed_minutes: u32, cfg: &AppConfig) -> bool {
     if !cfg.reminder_enabled || cfg.reminder_interval_minutes == 0 {
         return false;
@@ -204,8 +225,8 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
         };
         use windows::Win32::UI::WindowsAndMessaging::{
             CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-            GetMessageW, GetSystemMetrics, GetWindowTextW, LWA_ALPHA, MSG, PostQuitMessage,
-            RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE,
+            GetMessageW, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW, LWA_ALPHA, MSG,
+            PostQuitMessage, RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE,
             SetLayeredWindowAttributes, SetTimer, ShowWindow, TranslateMessage, WM_DESTROY,
             WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
             WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
@@ -235,14 +256,15 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
                             let bar_rect = RECT {
                                 left: 0,
                                 top: 0,
-                                right: 6,
+                                right: (rc.bottom / 14).clamp(4, 10),
                                 bottom: rc.bottom,
                             };
                             FillRect(hdc, &bar_rect, bar);
                             let _ = DeleteObject(bar.into());
 
+                            let font_px = -((rc.bottom / 6).clamp(13, 28));
                             let font = CreateFontW(
-                                -14,
+                                font_px,
                                 0,
                                 0,
                                 0,
@@ -265,17 +287,22 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
 
                             SetBkMode(hdc, TRANSPARENT);
                             SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+                            let pad_x = (rc.right / 22).clamp(14, 32);
+                            let pad_y = (rc.bottom / 8).clamp(8, 22);
                             let mut text_rect = RECT {
-                                left: 16,
-                                top: 10,
-                                right: rc.right - 14,
-                                bottom: rc.bottom - 10,
+                                left: pad_x,
+                                top: pad_y,
+                                right: rc.right - pad_x,
+                                bottom: rc.bottom - pad_y,
                             };
-                            let mut title_buf = vec![0u16; 512];
-                            let n = GetWindowTextW(hwnd, &mut title_buf) as usize;
-                            let mut buf = title_buf[..n.min(title_buf.len())].to_vec();
-                            if !buf.is_empty() {
-                                DrawTextW(hdc, &mut buf, &mut text_rect, DT_LEFT | DT_WORDBREAK);
+                            let text_len = GetWindowTextLengthW(hwnd).max(0) as usize;
+                            if text_len > 0 {
+                                let mut title_buf = vec![0u16; text_len + 1];
+                                let n = GetWindowTextW(hwnd, &mut title_buf) as usize;
+                                let mut buf = title_buf[..n.min(title_buf.len())].to_vec();
+                                if !buf.is_empty() {
+                                    DrawTextW(hdc, &mut buf, &mut text_rect, DT_LEFT | DT_WORDBREAK);
+                                }
                             }
 
                             if let Some(prev) = old_font {
@@ -314,10 +341,12 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
 
             let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-            let w_px = 360i32;
-            let h_px = 86i32;
-            let x = sw - w_px - 20;
-            let y = sh - h_px - 60;
+            // Scale toast roughly to screen height so 4K/HiDPI monitors remain legible.
+            let scale = (sh as f32 / 1080.0).clamp(1.0, 2.0);
+            let w_px = (380.0 * scale).round() as i32;
+            let h_px = (100.0 * scale).round() as i32;
+            let x = sw - w_px - (20.0 * scale).round() as i32;
+            let y = sh - h_px - (64.0 * scale).round() as i32;
 
             let title_w: Vec<u16> = format!("BACK PAIN'T CHECK\n{message}")
                 .encode_utf16()

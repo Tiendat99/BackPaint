@@ -1,6 +1,5 @@
-use crate::config::WallpaperSource;
 use crate::i18n::{Strings, fit_label, source_display_name};
-use crate::ui::app::BackPaintApp;
+use crate::ui::app::{BackPaintApp, ordered_wallpaper_sources};
 use crate::ui::components::{
     RADIUS_CARD, RADIUS_CONTROL, badge, brand_amber, brand_amber_soft, brand_app_bg, brand_border,
     card, chip_pill, page_header, section_title,
@@ -65,9 +64,10 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 })
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.cfg.monitor_mode = key.to_string();
-                                    let _ = this.cfg.save();
-                                    this.status_is_error = false;
-                                    this.status_message = label.to_string();
+                                    if this.persist_cfg(cx) {
+                                        this.status_is_error = false;
+                                        this.status_message = label.to_string();
+                                    }
                                     cx.notify();
                                 }))
                                 .child(
@@ -102,7 +102,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .icon(IconName::Monitor)
                                 .label(s.refresh)
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    this.monitors = crate::os::desktop::list_monitors();
+                                    this.spawn_refresh_monitors();
                                     cx.notify();
                                 })),
                         ),
@@ -173,7 +173,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                 this.cfg
                                                     .per_monitor_fit
                                                     .insert(m_id.clone(), fit.to_string());
-                                                let _ = this.cfg.save();
+                                                this.persist_cfg(cx);
                                                 cx.notify();
                                             }),
                                         )
@@ -190,7 +190,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                             .text_color(cx.theme().muted_foreground)
                                             .child(s.source_label),
                                     )
-                                    .children(WallpaperSource::all().iter().copied().map(|src| {
+                                    .children(ordered_wallpaper_sources().iter().copied().map(|src| {
                                         let m_id = mid_src.clone();
                                         chip_pill(
                                             SharedString::from(format!(
@@ -206,7 +206,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                 this.cfg
                                                     .per_monitor_sources
                                                     .insert(m_id.clone(), src.as_i32());
-                                                let _ = this.cfg.save();
+                                                this.persist_cfg(cx);
                                                 cx.notify();
                                             }),
                                         )

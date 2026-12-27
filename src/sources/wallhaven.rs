@@ -118,7 +118,7 @@ pub fn fetch_random(
         }
     }
 
-    Err(anyhow!("Không tìm thấy ảnh trên Wallhaven cho chủ đề: {chosen}"))
+    Err(anyhow!("No Wallhaven images found for topic: {chosen}"))
 }
 
 pub fn browse(cfg: &AppConfig, query: &str, res: (u32, u32)) -> Result<Vec<BrowseItem>> {
@@ -150,6 +150,7 @@ pub fn browse(cfg: &AppConfig, query: &str, res: (u32, u32)) -> Result<Vec<Brows
                 source_label: format!("Wallhaven ({q})"),
                 resolution: i.resolution,
                 copyright: String::new(),
+                download_location: String::new(),
             }
         })
         .collect())

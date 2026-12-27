@@ -8,6 +8,7 @@ mod i18n;
 mod image_ops;
 mod logger;
 mod os;
+mod secrets;
 mod sources;
 mod ui;
 mod updater;

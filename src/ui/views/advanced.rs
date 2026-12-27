@@ -191,9 +191,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .checked(app.cfg.close_to_tray)
                         .label(s.close_to_tray)
                         .on_change(cx.listener(|this, &v, _, cx| {
-                            this.cfg.close_to_tray = v;
-                            let _ = this.cfg.save();
-                            cx.notify();
+                            this.set_close_to_tray(v, cx);
                         })),
                 ),
         )
@@ -236,17 +234,17 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .gap_3()
                         .child(div().flex_1().min_w_0().child(field_row(
                             "Wallhaven",
-                            Input::new(&app.wallhaven_key_input),
+                            Input::new(&app.wallhaven_key_input).mask_toggle(),
                             cx,
                         )))
                         .child(div().flex_1().min_w_0().child(field_row(
                             "NASA",
-                            Input::new(&app.nasa_key_input),
+                            Input::new(&app.nasa_key_input).mask_toggle(),
                             cx,
                         )))
                         .child(div().flex_1().min_w_0().child(field_row(
-                            "Unsplash",
-                            Input::new(&app.unsplash_key_input),
+                            "Unsplash (Key)",
+                            Input::new(&app.unsplash_key_input).mask_toggle(),
                             cx,
                         ))),
                 ),

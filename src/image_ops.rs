@@ -8,6 +8,8 @@ use std::path::Path;
 
 pub const MIN_VALID_WIDTH: u32 = 200;
 pub const MIN_VALID_HEIGHT: u32 = 150;
+pub const MAX_IMAGE_SIDE: u32 = 16_384;
+pub const MAX_IMAGE_ALLOC_BYTES: u64 = 256 * 1024 * 1024; // 256 MiB
 pub const JPEG_QUALITY: u8 = 95;
 
 pub struct ProcessedImage {
@@ -18,23 +20,123 @@ pub struct ProcessedImage {
     pub jpeg_bytes: Vec<u8>,
 }
 
-pub fn decode_and_validate(bytes: &[u8], ext_hint: &str) -> Result<DynamicImage> {
-    if bytes.is_empty() {
-        return Err(anyhow!("Dữ liệu ảnh rỗng."));
-    }
+/// Decodes an image with strict dimension and memory allocation limits to guard against
+/// decompression bombs. On Windows, falls back to WIC for AVIF/HEIF.
+pub fn decode_with_limits(bytes: &[u8], ext_hint: &str) -> Result<DynamicImage> {
+    let mut reader = image::ImageReader::new(Cursor::new(bytes))
+        .with_guessed_format()
+        .map_err(|e| anyhow!("Could not detect image format ({ext_hint}): {e}"))?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(MAX_IMAGE_SIDE);
+    limits.max_image_height = Some(MAX_IMAGE_SIDE);
+    limits.max_alloc = Some(MAX_IMAGE_ALLOC_BYTES);
+    reader.limits(limits);
 
     #[cfg(target_os = "windows")]
-    let decoded = image::load_from_memory(bytes).or_else(|e| {
+    let decoded = reader.decode().or_else(|e| {
         crate::os::wic::decode_image_via_wic(bytes)
-            .map_err(|wic_err| anyhow!("Không giải mã được ảnh ({ext_hint}): {e}; WIC: {wic_err}"))
+            .map_err(|wic_err| anyhow!("Could not decode image ({ext_hint}): {e}; WIC: {wic_err}"))
     })?;
     #[cfg(not(target_os = "windows"))]
-    let decoded = image::load_from_memory(bytes)
+    let decoded = reader
+        .decode()
         .map_err(|e| anyhow!("Could not decode image ({ext_hint}): {e}"))?;
+
+    Ok(apply_exif_orientation(decoded, bytes))
+}
+
+/// Parses EXIF Orientation tag (0x0112) from a JPEG APP1 segment and rotates/flips accordingly.
+fn parse_jpeg_exif_orientation(bytes: &[u8]) -> Option<u16> {
+    if bytes.len() < 4 || bytes[0] != 0xFF || bytes[1] != 0xD8 {
+        return None;
+    }
+    let mut i = 2usize;
+    while i + 4 <= bytes.len() {
+        if bytes[i] != 0xFF {
+            return None;
+        }
+        let marker = bytes[i + 1];
+        i += 2;
+        if marker == 0xDA || marker == 0xD9 {
+            return None;
+        }
+        if marker == 0x01 || (0xD0..=0xD7).contains(&marker) {
+            continue;
+        }
+        if i + 2 > bytes.len() {
+            return None;
+        }
+        let seg_len = u16::from_be_bytes([bytes[i], bytes[i + 1]]) as usize;
+        if seg_len < 2 || i + seg_len > bytes.len() {
+            return None;
+        }
+        let seg = &bytes[i + 2..i + seg_len];
+        i += seg_len;
+
+        if marker == 0xE1 && seg.len() > 14 && &seg[0..6] == b"Exif\0\0" {
+            let tiff = &seg[6..];
+            let le = match &tiff[0..2] {
+                b"II" => true,
+                b"MM" => false,
+                _ => return None,
+            };
+            let read_u16 = |off: usize| -> Option<u16> {
+                let s = tiff.get(off..off + 2)?;
+                Some(if le {
+                    u16::from_le_bytes([s[0], s[1]])
+                } else {
+                    u16::from_be_bytes([s[0], s[1]])
+                })
+            };
+            let read_u32 = |off: usize| -> Option<u32> {
+                let s = tiff.get(off..off + 4)?;
+                Some(if le {
+                    u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+                } else {
+                    u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+                })
+            };
+            if read_u16(2)? != 42 {
+                return None;
+            }
+            let ifd0 = read_u32(4)? as usize;
+            let count = read_u16(ifd0)? as usize;
+            for idx in 0..count {
+                let entry_off = ifd0.checked_add(2)?.checked_add(idx.checked_mul(12)?)?;
+                let tag = read_u16(entry_off)?;
+                if tag == 0x0112 {
+                    return read_u16(entry_off + 8);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+fn apply_exif_orientation(img: DynamicImage, bytes: &[u8]) -> DynamicImage {
+    match parse_jpeg_exif_orientation(bytes) {
+        Some(2) => img.fliph(),
+        Some(3) => img.rotate180(),
+        Some(4) => img.flipv(),
+        Some(5) => img.rotate90().fliph(),
+        Some(6) => img.rotate90(),
+        Some(7) => img.rotate270().fliph(),
+        Some(8) => img.rotate270(),
+        _ => img,
+    }
+}
+
+pub fn decode_and_validate(bytes: &[u8], ext_hint: &str) -> Result<DynamicImage> {
+    if bytes.is_empty() {
+        return Err(anyhow!("Image data is empty."));
+    }
+
+    let decoded = decode_with_limits(bytes, ext_hint)?;
 
     if decoded.width() < MIN_VALID_WIDTH || decoded.height() < MIN_VALID_HEIGHT {
         return Err(anyhow!(
-            "Ảnh quá nhỏ ({}x{}). Tối thiểu {}x{}.",
+            "Image resolution is too small ({}x{}). Minimum is {}x{}.",
             decoded.width(),
             decoded.height(),
             MIN_VALID_WIDTH,
@@ -47,8 +149,13 @@ pub fn decode_and_validate(bytes: &[u8], ext_hint: &str) -> Result<DynamicImage>
 
 pub fn apply_effects(img: &DynamicImage, effects: &ImageEffects) -> RgbImage {
     let mut rgb = img.to_rgb8();
+    apply_effects_rgb(&mut rgb, effects);
+    rgb
+}
+
+pub fn apply_effects_rgb(rgb: &mut RgbImage, effects: &ImageEffects) {
     if !effects.is_active() {
-        return rgb;
+        return;
     }
 
     // Fast blur via downscale + blur + upscale when radius > 0.1
@@ -57,10 +164,10 @@ pub fn apply_effects(img: &DynamicImage, effects: &ImageEffects) -> RgbImage {
         let scale = (effects.blur_radius / 3.0).clamp(1.0, 6.0);
         let sw = ((w as f32) / scale).max(32.0) as u32;
         let sh = ((h as f32) / scale).max(32.0) as u32;
-        let small = imageops::resize(&rgb, sw, sh, imageops::FilterType::Triangle);
+        let small = imageops::resize(rgb, sw, sh, imageops::FilterType::Triangle);
         let sigma = (effects.blur_radius / scale).max(0.5);
         let blurred = imageops::blur(&small, sigma);
-        rgb = imageops::resize(&blurred, w, h, imageops::FilterType::Triangle);
+        *rgb = imageops::resize(&blurred, w, h, imageops::FilterType::Triangle);
     }
 
     // Dim / brightness darkening
@@ -86,8 +193,6 @@ pub fn apply_effects(img: &DynamicImage, effects: &ImageEffects) -> RgbImage {
             px.0[2] = (px.0[2] as f32 * f).clamp(0.0, 255.0) as u8;
         }
     }
-
-    rgb
 }
 
 pub fn extract_palette(img: &DynamicImage, count: usize) -> (Vec<String>, f32) {
@@ -153,6 +258,7 @@ pub fn encode_jpeg(rgb: &RgbImage, quality: u8) -> Result<Vec<u8>> {
     Ok(out)
 }
 
+#[allow(dead_code)]
 pub fn process_and_save_atomic(
     bytes: &[u8],
     ext_hint: &str,
@@ -182,11 +288,13 @@ pub fn process_and_save_atomic_with_tweaks(
 ) -> Result<ProcessedImage> {
     let img = decode_and_validate(bytes, ext_hint)?;
     let (palette, luminance) = extract_palette(&img, 5);
-    let adjusted = crate::os::desktop_tweaks::apply_time_of_day_now(&img, cfg);
-    let fx_img = DynamicImage::ImageRgb8(apply_effects(&adjusted, &cfg.effects));
-    let final_img = crate::os::desktop_tweaks::bake_overlay(&fx_img, cfg, cfg.lang()).to_rgb8();
-    let (width, height) = final_img.dimensions();
-    let jpeg_bytes = encode_jpeg(&final_img, JPEG_QUALITY)?;
+    // Operate directly in RGB8 to avoid multiple full-frame RGBA copies on 4K images.
+    let mut rgb = img.into_rgb8();
+    crate::os::desktop_tweaks::apply_time_of_day_now_rgb(&mut rgb, cfg);
+    apply_effects_rgb(&mut rgb, &cfg.effects);
+    crate::os::desktop_tweaks::bake_overlay_rgb(&mut rgb, cfg, cfg.lang());
+    let (width, height) = rgb.dimensions();
+    let jpeg_bytes = encode_jpeg(&rgb, JPEG_QUALITY)?;
     atomic_write_bytes(target_path, &jpeg_bytes)?;
     Ok(ProcessedImage {
         width,

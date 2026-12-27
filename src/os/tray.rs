@@ -17,14 +17,14 @@ pub enum TrayAction {
 
 pub struct TrayController {
     _tray: TrayIcon,
-    id_open: tray_icon::menu::MenuId,
-    id_next: tray_icon::menu::MenuId,
-    id_prev: tray_icon::menu::MenuId,
-    id_forward: tray_icon::menu::MenuId,
-    id_fav: tray_icon::menu::MenuId,
-    id_toggle_icons: tray_icon::menu::MenuId,
-    id_pause: tray_icon::menu::MenuId,
-    id_quit: tray_icon::menu::MenuId,
+    m_open: MenuItem,
+    m_next: MenuItem,
+    m_prev: MenuItem,
+    m_forward: MenuItem,
+    m_fav: MenuItem,
+    m_toggle_icons: MenuItem,
+    m_pause: MenuItem,
+    m_quit: MenuItem,
 }
 
 impl TrayController {
@@ -69,15 +69,27 @@ impl TrayController {
 
         Ok(Self {
             _tray: tray,
-            id_open: m_open.id().clone(),
-            id_next: m_next.id().clone(),
-            id_prev: m_prev.id().clone(),
-            id_forward: m_forward.id().clone(),
-            id_fav: m_fav.id().clone(),
-            id_toggle_icons: m_toggle_icons.id().clone(),
-            id_pause: m_pause.id().clone(),
-            id_quit: m_quit.id().clone(),
+            m_open,
+            m_next,
+            m_prev,
+            m_forward,
+            m_fav,
+            m_toggle_icons,
+            m_pause,
+            m_quit,
         })
+    }
+
+    pub fn update_labels(&self, lang: Lang) {
+        let s = Strings::get(lang);
+        self.m_open.set_text(s.open_app);
+        self.m_next.set_text(s.new_wallpaper);
+        self.m_prev.set_text(s.prev_wallpaper);
+        self.m_forward.set_text(s.next_wallpaper);
+        self.m_fav.set_text(s.save_favorite);
+        self.m_toggle_icons.set_text(s.toggle_desktop_icons);
+        self.m_pause.set_text(s.toggle_pause);
+        self.m_quit.set_text(s.quit);
     }
 
     pub fn poll_action(&self) -> Option<TrayAction> {
@@ -91,21 +103,21 @@ impl TrayController {
         }
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             let id = &ev.id;
-            if id == &self.id_open {
+            if id == self.m_open.id() {
                 return Some(TrayAction::OpenWindow);
-            } else if id == &self.id_next {
+            } else if id == self.m_next.id() {
                 return Some(TrayAction::Next);
-            } else if id == &self.id_prev {
+            } else if id == self.m_prev.id() {
                 return Some(TrayAction::Prev);
-            } else if id == &self.id_forward {
+            } else if id == self.m_forward.id() {
                 return Some(TrayAction::Forward);
-            } else if id == &self.id_fav {
+            } else if id == self.m_fav.id() {
                 return Some(TrayAction::Favorite);
-            } else if id == &self.id_toggle_icons {
+            } else if id == self.m_toggle_icons.id() {
                 return Some(TrayAction::ToggleDesktopIcons);
-            } else if id == &self.id_pause {
+            } else if id == self.m_pause.id() {
                 return Some(TrayAction::TogglePause);
-            } else if id == &self.id_quit {
+            } else if id == self.m_quit.id() {
                 return Some(TrayAction::Quit);
             }
         }

@@ -6,11 +6,28 @@ pub mod unsplash;
 pub mod wallhaven;
 pub mod wikimedia;
 
-use crate::config::APP_VERSION;
+use crate::config::{APP_VERSION, GITHUB_REPO};
 use crate::logger;
 use anyhow::{Context, Result, anyhow};
 use reqwest::blocking::Client;
+use std::io::Read;
+use std::sync::LazyLock;
 use std::time::Duration;
+
+pub const MAX_IMAGE_BYTES: usize = 50 * 1024 * 1024; // 50 MiB
+pub const MAX_JSON_BYTES: usize = 5 * 1024 * 1024; // 5 MiB
+pub const MAX_UPDATE_ARCHIVE_BYTES: usize = 150 * 1024 * 1024; // 150 MiB
+
+static SHARED_CLIENT: LazyLock<Result<Client, String>> = LazyLock::new(|| {
+    Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .user_agent(format!(
+            "BackPaint/{APP_VERSION} (+https://github.com/{GITHUB_REPO})"
+        ))
+        .redirect(reqwest::redirect::Policy::limited(10))
+        .build()
+        .map_err(|e| format!("Failed to initialize HTTP client: {e}"))
+});
 
 #[derive(Debug, Clone)]
 pub struct FetchedImage {
@@ -35,47 +52,81 @@ pub struct BrowseItem {
     #[allow(dead_code)]
     pub resolution: String,
     pub copyright: String,
+    #[allow(dead_code)]
+    pub download_location: String,
 }
 
+pub fn shared_http_client() -> Result<&'static Client> {
+    SHARED_CLIENT
+        .as_ref()
+        .map_err(|e| anyhow!("{e}"))
+}
+
+#[allow(dead_code)]
 pub fn build_http_client(timeout_secs: u64) -> Result<Client> {
     Client::builder()
         .timeout(Duration::from_secs(timeout_secs))
         .user_agent(format!(
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) BackPaint/{APP_VERSION}"
+            "BackPaint/{APP_VERSION} (+https://github.com/{GITHUB_REPO})"
         ))
         .redirect(reqwest::redirect::Policy::limited(10))
         .build()
-        .context("Không thể khởi tạo HTTP client")
+        .context("Failed to initialize HTTP client")
 }
 
-pub fn download_bytes_with_retry(url: &str, timeout_secs: u64, max_retries: usize) -> Result<Vec<u8>> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err(anyhow!("URL không hợp lệ: {url}"));
+pub fn download_bytes_with_limit(
+    url: &str,
+    timeout_secs: u64,
+    max_retries: usize,
+    max_bytes: usize,
+) -> Result<Vec<u8>> {
+    if !url.starts_with("https://") {
+        return Err(anyhow!("Invalid URL (HTTPS required): {url}"));
     }
 
-    let client = build_http_client(timeout_secs)?;
+    let client = shared_http_client()?;
     let backoffs = [800u64, 2000, 4000];
     let mut last_err = None;
 
     for attempt in 0..=max_retries {
-        match client.get(url).send().and_then(|r| r.error_for_status()) {
-            Ok(resp) => match resp.bytes() {
-                Ok(bytes) => {
-                    if bytes.is_empty() {
-                        last_err = Some(anyhow!("Phản hồi ảnh rỗng từ {url}"));
-                    } else {
-                        return Ok(bytes.to_vec());
-                    }
+        match client
+            .get(url)
+            .timeout(Duration::from_secs(timeout_secs))
+            .send()
+            .and_then(|r| r.error_for_status())
+        {
+            Ok(resp) => {
+                if let Some(len) = resp.content_length()
+                    && len > max_bytes as u64
+                {
+                    return Err(anyhow!(
+                        "Response too large ({len} bytes, limit {max_bytes} bytes): {url}"
+                    ));
                 }
-                Err(e) => last_err = Some(e.into()),
-            },
+                let mut buf = Vec::new();
+                match resp.take((max_bytes as u64).saturating_add(1)).read_to_end(&mut buf) {
+                    Ok(_) => {
+                        if buf.len() > max_bytes {
+                            return Err(anyhow!(
+                                "Response exceeded limit ({max_bytes} bytes): {url}"
+                            ));
+                        }
+                        if buf.is_empty() {
+                            last_err = Some(anyhow!("Empty response from {url}"));
+                        } else {
+                            return Ok(buf);
+                        }
+                    }
+                    Err(e) => last_err = Some(e.into()),
+                }
+            }
             Err(e) => last_err = Some(e.into()),
         }
 
         if attempt < max_retries {
             let wait = backoffs[attempt.min(backoffs.len() - 1)];
             logger::warn(&format!(
-                "Download lỗi (lần {}/{}), thử lại sau {wait}ms: {}",
+                "Download failed (attempt {}/{}), retrying in {wait}ms: {}",
                 attempt + 1,
                 max_retries + 1,
                 last_err.as_ref().map(|e| e.to_string()).unwrap_or_default()
@@ -84,7 +135,11 @@ pub fn download_bytes_with_retry(url: &str, timeout_secs: u64, max_retries: usiz
         }
     }
 
-    Err(last_err.unwrap_or_else(|| anyhow!("Download thất bại: {url}")))
+    Err(last_err.unwrap_or_else(|| anyhow!("Download failed: {url}")))
+}
+
+pub fn download_bytes_with_retry(url: &str, timeout_secs: u64, max_retries: usize) -> Result<Vec<u8>> {
+    download_bytes_with_limit(url, timeout_secs, max_retries, MAX_IMAGE_BYTES)
 }
 
 pub fn download_json_with_retry<T: serde::de::DeserializeOwned>(
@@ -92,8 +147,8 @@ pub fn download_json_with_retry<T: serde::de::DeserializeOwned>(
     timeout_secs: u64,
     max_retries: usize,
 ) -> Result<T> {
-    let bytes = download_bytes_with_retry(url, timeout_secs, max_retries)?;
-    serde_json::from_slice(&bytes).context("Không parse được JSON phản hồi từ API")
+    let bytes = download_bytes_with_limit(url, timeout_secs, max_retries, MAX_JSON_BYTES)?;
+    serde_json::from_slice(&bytes).context("Failed to parse JSON response from API")
 }
 
 pub fn url_ext_hint(url: &str) -> String {
@@ -104,4 +159,15 @@ pub fn url_ext_hint(url: &str) -> String {
         .map(|s| s.to_ascii_lowercase())
         .filter(|s| s.len() <= 5)
         .unwrap_or_else(|| "jpg".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_non_https_download_urls() {
+        assert!(download_bytes_with_retry("http://example.com/a.jpg", 5, 0).is_err());
+        assert!(download_bytes_with_retry("file:///etc/passwd", 5, 0).is_err());
+    }
 }

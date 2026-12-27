@@ -84,17 +84,74 @@ fn first_topic(topics: &str) -> &str {
         .unwrap_or("nature landscape")
 }
 
+fn last_rotate_ts_path() -> PathBuf {
+    logger::app_data_dir().join("last_rotate_ts")
+}
+
+fn now_unix_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn read_last_rotate_ts() -> Option<i64> {
+    let raw = fs::read_to_string(last_rotate_ts_path()).ok()?;
+    raw.trim().parse::<i64>().ok()
+}
+
+fn write_last_rotate_ts(ts: i64) {
+    let path = last_rotate_ts_path();
+    if let Err(e) = crate::config::atomic_write_bytes(&path, ts.to_string().as_bytes()) {
+        logger::warn(&format!("Failed to persist last_rotate_ts: {e}"));
+    }
+}
+
+/// Returns true when an automatic rotation should be skipped because another trigger
+/// (GUI timer or OS scheduler) already rotated the wallpaper within the cooldown window.
+pub fn should_skip_auto_rotate(
+    now_secs: i64,
+    last_secs: Option<i64>,
+    interval_minutes: i32,
+) -> bool {
+    if interval_minutes <= 0 {
+        return false;
+    }
+    let Some(last) = last_secs else {
+        return false;
+    };
+    let min_gap = ((interval_minutes as i64).saturating_mul(60) / 2).max(60);
+    let elapsed = now_secs.saturating_sub(last);
+    // Avoid wedging auto-rotate if the system clock jumped backwards.
+    (0..min_gap).contains(&elapsed)
+}
+
 pub fn apply_next(cfg: &mut AppConfig, force: bool) -> ChangeResult {
     let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
+    apply_next_locked(cfg, force)
+}
 
+fn apply_next_locked(cfg: &mut AppConfig, force: bool) -> ChangeResult {
     if !force {
         let pause = guards::check_smart_pause(cfg);
         if pause.paused {
-            let msg = pause.reason.unwrap_or_else(|| "Đang tạm dừng.".to_string());
+            let msg = pause.reason.unwrap_or_else(|| "Paused.".to_string());
             logger::info(&msg);
             return ChangeResult::skipped(msg);
+        }
+        if !logger::should_skip_os() {
+            let now = now_unix_secs();
+            let last = read_last_rotate_ts();
+            if should_skip_auto_rotate(now, last, cfg.interval_minutes) {
+                let msg = format!(
+                    "Skipped auto-rotate: another trigger already updated recently (interval {}m).",
+                    cfg.interval_minutes
+                );
+                logger::info(&msg);
+                return ChangeResult::skipped(msg);
+            }
         }
     }
 
@@ -111,20 +168,20 @@ pub fn apply_next(cfg: &mut AppConfig, force: bool) -> ChangeResult {
                 && sources::local::has_valid_local_folder(cfg)
             {
                 logger::warn(&format!(
-                    "Nguồn {} lỗi, fallback sang LocalFolder: {online_err}",
+                    "Source {} failed, falling back to LocalFolder: {online_err}",
                     src_mode.name()
                 ));
                 used_fallback = true;
                 match sources::local::pick_and_read(cfg, &recent_keys, true) {
                     Ok(img) => img,
                     Err(e) => {
-                        let msg = format!("Lỗi fallback Local: {e}");
+                        let msg = format!("Local fallback error: {e}");
                         logger::error(&msg);
                         return ChangeResult::err(msg);
                     }
                 }
             } else {
-                let msg = format!("Lỗi: {online_err}");
+                let msg = format!("Error: {online_err}");
                 logger::error(&msg);
                 return ChangeResult::err(msg);
             }
@@ -140,6 +197,7 @@ pub fn apply_next(cfg: &mut AppConfig, force: bool) -> ChangeResult {
     {
         let monitors = desktop::list_monitors();
         if monitors.len() > 1 {
+            let mut failed_monitors = 0usize;
             for mon in monitors.iter().skip(1) {
                 let mon_src = cfg
                     .per_monitor_sources
@@ -148,27 +206,54 @@ pub fn apply_next(cfg: &mut AppConfig, force: bool) -> ChangeResult {
                     .map(WallpaperSource::from_i32)
                     .unwrap_or(src_mode);
                 let mon_res = (mon.width.max(320) as u32, mon.height.max(240) as u32);
-                if let Ok(extra) = fetch_from_source(mon_src, cfg, mon_res, &recent_keys) {
-                    let out_path = logger::monitor_output_dir()
-                        .join(format!("mon_{}.jpg", mon.index));
-                    if image_ops::process_and_save_atomic_with_tweaks(
-                        &extra.bytes,
-                        &extra.ext_hint,
-                        &out_path,
-                        cfg,
-                    )
-                    .is_ok()
-                    {
-                        let fit = cfg
-                            .per_monitor_fit
-                            .get(&mon.id)
-                            .map(|s| s.as_str())
-                            .unwrap_or(&cfg.fit_style);
-                        let _ = desktop::set_wallpaper_monitor(&mon.id, &out_path, fit);
+                match fetch_from_source(mon_src, cfg, mon_res, &recent_keys) {
+                    Ok(extra) => {
+                        let out_path = logger::monitor_output_dir()
+                            .join(format!("mon_{}.jpg", mon.index));
+                        match image_ops::process_and_save_atomic_with_tweaks(
+                            &extra.bytes,
+                            &extra.ext_hint,
+                            &out_path,
+                            cfg,
+                        ) {
+                            Ok(_) => {
+                                let fit = cfg
+                                    .per_monitor_fit
+                                    .get(&mon.id)
+                                    .map(|s| s.as_str())
+                                    .unwrap_or(&cfg.fit_style);
+                                if let Err(e) = desktop::set_wallpaper_monitor(&mon.id, &out_path, fit) {
+                                    failed_monitors += 1;
+                                    logger::warn(&format!(
+                                        "Failed to set wallpaper for monitor {}: {e}",
+                                        mon.id
+                                    ));
+                                }
+                            }
+                            Err(e) => {
+                                failed_monitors += 1;
+                                logger::warn(&format!(
+                                    "Failed to process wallpaper for monitor {}: {e}",
+                                    mon.id
+                                ));
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        failed_monitors += 1;
+                        logger::warn(&format!(
+                            "Failed to fetch wallpaper for monitor {}: {e}",
+                            mon.id
+                        ));
                     }
                 }
             }
-            res.message.push_str(" (Per-Monitor)");
+            if failed_monitors > 0 {
+                res.message
+                    .push_str(&format!(" (Per-Monitor: {failed_monitors} failed)"));
+            } else {
+                res.message.push_str(" (Per-Monitor)");
+            }
         }
     }
 
@@ -182,13 +267,13 @@ pub fn apply_url(
     copyright: &str,
 ) -> ChangeResult {
     let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
 
     let bytes = match sources::download_bytes_with_retry(url, 30, 1) {
         Ok(b) => b,
         Err(e) => {
-            let msg = format!("Lỗi tải ảnh: {e}");
+            let msg = format!("Image download error: {e}");
             logger::error(&msg);
             return ChangeResult::err(msg);
         }
@@ -207,11 +292,11 @@ pub fn apply_url(
 
 pub fn apply_local_file(cfg: &AppConfig, path: &Path, label_override: Option<&str>) -> ChangeResult {
     let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
     let bytes = match fs::read(path) {
         Ok(b) => b,
-        Err(e) => return ChangeResult::err(format!("Không đọc được file {}: {e}", path.display())),
+        Err(e) => return ChangeResult::err(format!("Failed to read file {}: {e}", path.display())),
     };
     let file_name = path
         .file_name()
@@ -237,40 +322,35 @@ pub fn apply_local_file(cfg: &AppConfig, path: &Path, label_override: Option<&st
 
 pub fn apply_previous(cfg: &AppConfig) -> ChangeResult {
     let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
     let Some((entry, hist_path)) = history::step_back() else {
-        return ChangeResult::err("Không còn ảnh trước đó trong lịch sử.");
+        return ChangeResult::err("No previous wallpaper in history.");
     };
-    apply_existing_history_entry(cfg, &entry, &hist_path, "Đã quay lại")
+    apply_existing_history_entry(cfg, &entry, &hist_path, "Stepped back to")
 }
 
-pub fn apply_forward(cfg: &mut AppConfig) -> ChangeResult {
-    let stepped = {
-        let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-            return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
-        };
-        history::step_forward()
+pub fn apply_forward(cfg: &mut AppConfig, force: bool) -> ChangeResult {
+    // Hold ApplyMutex continuously across history step and apply to prevent TOCTOU races.
+    let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
-    if let Some((entry, hist_path)) = stepped {
-        let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-            return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
-        };
-        apply_existing_history_entry(cfg, &entry, &hist_path, "Đã tiến tới")
+    if let Some((entry, hist_path)) = history::step_forward() {
+        apply_existing_history_entry(cfg, &entry, &hist_path, "Stepped forward to")
     } else {
-        // No next image in history yet — automatically fetch a fresh wallpaper.
-        apply_next(cfg, true)
+        // No next image in history yet — fetch a fresh wallpaper while still holding lock.
+        apply_next_locked(cfg, force)
     }
 }
 
 pub fn apply_history_index(cfg: &AppConfig, index: usize) -> ChangeResult {
     let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        return ChangeResult::err("Another wallpaper update is already running.");
     };
     let Some((entry, hist_path)) = history::select_index(index) else {
-        return ChangeResult::err("Không tìm thấy file ảnh trong lịch sử.");
+        return ChangeResult::err("History image file not found.");
     };
-    apply_existing_history_entry(cfg, &entry, &hist_path, "Đã áp dụng lịch sử")
+    apply_existing_history_entry(cfg, &entry, &hist_path, "Applied history item")
 }
 
 fn apply_fetched_bytes(cfg: &AppConfig, fetched: &FetchedImage, used_fallback: bool) -> ChangeResult {
@@ -283,7 +363,7 @@ fn apply_fetched_bytes(cfg: &AppConfig, fetched: &FetchedImage, used_fallback: b
     ) {
         Ok(p) => p,
         Err(e) => {
-            let msg = format!("Lỗi xử lý ảnh: {e}");
+            let msg = format!("Image processing error: {e}");
             logger::error(&msg);
             return ChangeResult::err(msg);
         }
@@ -293,7 +373,7 @@ fn apply_fetched_bytes(cfg: &AppConfig, fetched: &FetchedImage, used_fallback: b
     let file_size = processed.jpeg_bytes.len() as u64;
 
     if let Err(e) = apply_desktop_according_to_mode(cfg, &target_path, &processed.jpeg_bytes) {
-        let msg = format!("Lỗi đặt hình nền Desktop: {e}");
+        let msg = format!("Failed to set desktop wallpaper: {e}");
         logger::error(&msg);
         return ChangeResult::err(msg);
     }
@@ -341,8 +421,9 @@ fn apply_fetched_bytes(cfg: &AppConfig, fetched: &FetchedImage, used_fallback: b
         ..Default::default()
     };
     history::record(&target_path, entry, cfg.max_history);
+    write_last_rotate_ts(now_unix_secs());
 
-    let msg = format!("Đã đổi hình nền: {} {res_text}{notes}", fetched.source_label);
+    let msg = format!("Wallpaper updated: {} {res_text}{notes}", fetched.source_label);
     logger::info(&msg);
 
     ChangeResult {
@@ -366,21 +447,16 @@ fn apply_existing_history_entry(
 ) -> ChangeResult {
     let bytes = match fs::read(hist_path) {
         Ok(b) => b,
-        Err(e) => return ChangeResult::err(format!("Không đọc được ảnh lịch sử: {e}")),
+        Err(e) => return ChangeResult::err(format!("Failed to read history image: {e}")),
     };
     let target_path = logger::wallpaper_path();
-    let processed = match image_ops::process_and_save_atomic(
-        &bytes,
-        "jpg",
-        &target_path,
-        &crate::config::ImageEffects::default(),
-    ) {
-        Ok(p) => p,
-        Err(e) => return ChangeResult::err(format!("Lỗi khôi phục ảnh lịch sử: {e}")),
-    };
+    // Copy archived JPEG bytes verbatim to avoid lossy JPEG generation loss on back/forward.
+    if let Err(e) = crate::config::atomic_write_bytes(&target_path, &bytes) {
+        return ChangeResult::err(format!("Failed to restore history image: {e}"));
+    }
 
-    if let Err(e) = apply_desktop_according_to_mode(cfg, &target_path, &processed.jpeg_bytes) {
-        return ChangeResult::err(format!("Lỗi đặt hình nền Desktop: {e}"));
+    if let Err(e) = apply_desktop_according_to_mode(cfg, &target_path, &bytes) {
+        return ChangeResult::err(format!("Failed to set desktop wallpaper: {e}"));
     }
 
     let mut note = String::new();
@@ -394,19 +470,26 @@ fn apply_existing_history_entry(
         }
     }
 
-    let accent = processed
-        .palette
-        .first()
-        .map(|s| s.as_str())
-        .unwrap_or("#0067C0");
+    let palette = if !entry.dominant_colors.is_empty() {
+        entry.dominant_colors.clone()
+    } else if let Ok(img) = image_ops::decode_with_limits(&bytes, "jpg") {
+        image_ops::extract_palette(&img, 5).0
+    } else {
+        Vec::new()
+    };
+
+    let accent = palette.first().map(|s| s.as_str()).unwrap_or("#0067C0");
     if cfg.sync_accent_color {
         theme::sync_accent_color(accent);
     }
-    let res_text = if entry.resolution.is_empty() {
-        format!("{}x{}", processed.width, processed.height)
-    } else {
+    let res_text = if !entry.resolution.is_empty() {
         entry.resolution.clone()
+    } else if let Ok(img) = image_ops::decode_with_limits(&bytes, "jpg") {
+        format!("{}x{}", img.width(), img.height())
+    } else {
+        String::new()
     };
+    write_last_rotate_ts(now_unix_secs());
     let msg = format!("{verb}: {} {res_text}{note}", entry.source_label);
     logger::info(&msg);
 
@@ -416,14 +499,10 @@ fn apply_existing_history_entry(
         saved_path: target_path.to_string_lossy().to_string(),
         source_label: entry.source_label.clone(),
         resolution: res_text,
-        file_size_bytes: processed.jpeg_bytes.len() as u64,
+        file_size_bytes: bytes.len() as u64,
         used_fallback: false,
         skipped: false,
-        palette: if entry.dominant_colors.is_empty() {
-            processed.palette
-        } else {
-            entry.dominant_colors.clone()
-        },
+        palette,
     }
 }
 
@@ -440,9 +519,9 @@ fn apply_desktop_according_to_mode(
         "Span" => {
             let monitors = desktop::list_monitors();
             if monitors.len() > 1 {
-                let decoded = image::load_from_memory(jpeg_bytes)
+                let decoded = image_ops::decode_with_limits(jpeg_bytes, "jpg")
                     .map_err(|e| anyhow!("Decode span image failed: {e}"))?
-                    .to_rgb8();
+                    .into_rgb8();
                 let vbounds = desktop::virtual_bounds(&monitors);
                 for mon in &monitors {
                     let cropped = image_ops::crop_for_span(&decoded, mon.rect(), vbounds);
@@ -470,5 +549,34 @@ fn apply_desktop_according_to_mode(
             }
         }
         _ => desktop::set_wallpaper_all(target_path, &cfg.fit_style),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::should_skip_auto_rotate;
+
+    #[test]
+    fn skips_auto_rotate_within_half_interval_cooldown() {
+        // 30m interval -> 900s cooldown
+        assert!(should_skip_auto_rotate(1_000, Some(1_000), 30));
+        assert!(should_skip_auto_rotate(1_899, Some(1_000), 30));
+        assert!(!should_skip_auto_rotate(1_900, Some(1_000), 30));
+        assert!(!should_skip_auto_rotate(3_000, Some(1_000), 30));
+    }
+
+    #[test]
+    fn enforces_minimum_60s_cooldown_for_short_intervals() {
+        // 1m interval -> max(30, 60) = 60s cooldown
+        assert!(should_skip_auto_rotate(1_059, Some(1_000), 1));
+        assert!(!should_skip_auto_rotate(1_060, Some(1_000), 1));
+    }
+
+    #[test]
+    fn does_not_skip_when_disabled_missing_or_clock_moved_back() {
+        assert!(!should_skip_auto_rotate(1_010, Some(1_000), 0));
+        assert!(!should_skip_auto_rotate(1_010, Some(1_000), -5));
+        assert!(!should_skip_auto_rotate(1_010, None, 30));
+        assert!(!should_skip_auto_rotate(900, Some(1_000), 30));
     }
 }

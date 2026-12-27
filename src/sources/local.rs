@@ -64,13 +64,13 @@ pub fn pick_and_read(
 ) -> Result<FetchedImage> {
     let folder = cfg.local_folder.trim();
     if folder.is_empty() || !Path::new(folder).is_dir() {
-        return Err(anyhow!("Thư mục ảnh không tồn tại: {folder}"));
+        return Err(anyhow!("Local folder does not exist: {folder}"));
     }
 
     let files = scan_folder(Path::new(folder), cfg.local_recursive);
     if files.is_empty() {
         return Err(anyhow!(
-            "Không tìm thấy ảnh hợp lệ (.jpg/.png/.bmp/.webp/.gif/.tiff/.avif) trong: {folder}"
+            "No supported images found (.jpg/.png/.bmp/.webp/.gif/.tiff/.avif) in: {folder}"
         ));
     }
 
@@ -98,11 +98,13 @@ pub fn pick_and_read(
 
     if !is_fallback {
         cfg.last_local_index = idx as i32;
-        let _ = cfg.save();
+        if let Err(e) = cfg.save() {
+            crate::logger::warn(&format!("Failed to save config after local pick: {e}"));
+        }
     }
 
     let path = &files[idx];
-    let bytes = fs::read(path).with_context(|| format!("Không đọc được file: {}", path.display()))?;
+    let bytes = fs::read(path).with_context(|| format!("Failed to read file: {}", path.display()))?;
     let file_name = path
         .file_name()
         .and_then(|s| s.to_str())

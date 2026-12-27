@@ -38,6 +38,7 @@ chrono = { version = "0.4", features = ["serde"] }
 rand = "0.9"
 dirs = "6"
 uuid = { version = "1", features = ["v4"] }
+minisign-verify = "0.3.2"
 
 # Native Windows COM / WinRT / Registry / Power / Fullscreen / WIC
 [target.'cfg(windows)'.dependencies]

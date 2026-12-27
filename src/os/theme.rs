@@ -1,7 +1,7 @@
 use crate::logger;
 
 #[cfg(target_os = "windows")]
-pub fn is_windows_light_theme() -> bool {
+pub fn is_system_light_theme() -> bool {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_READ, RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
@@ -37,7 +37,7 @@ pub fn is_windows_light_theme() -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub fn is_windows_light_theme() -> bool {
+pub fn is_system_light_theme() -> bool {
     // If AppleInterfaceStyle returns "Dark", we're in dark mode; otherwise light.
     let out = std::process::Command::new("defaults")
         .args(["read", "-g", "AppleInterfaceStyle"])
@@ -53,7 +53,7 @@ pub fn is_windows_light_theme() -> bool {
 }
 
 #[cfg(target_os = "linux")]
-pub fn is_windows_light_theme() -> bool {
+pub fn is_system_light_theme() -> bool {
     if let Ok(out) = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.interface", "color-scheme"])
         .output()
@@ -65,6 +65,16 @@ pub fn is_windows_light_theme() -> bool {
         }
         if txt.contains("light") || txt.contains("default") {
             return true;
+        }
+    }
+    if let Ok(out) = std::process::Command::new("kreadconfig5")
+        .args(["--group", "General", "--key", "ColorScheme"])
+        .output()
+        && out.status.success()
+    {
+        let txt = String::from_utf8_lossy(&out.stdout).to_ascii_lowercase();
+        if !txt.trim().is_empty() {
+            return !txt.contains("dark");
         }
     }
     false

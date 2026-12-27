@@ -2,6 +2,7 @@ use crate::config::{APP_VERSION, GITHUB_REPO};
 use crate::logger;
 use crate::sources;
 use anyhow::{Context, Result, anyhow};
+use minisign_verify::{PublicKey, Signature};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File};
@@ -15,6 +16,61 @@ pub const PREFERRED_ZIP_ASSET: &str = "BackPaint-win64.zip";
 #[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const FALLBACK_EXE_ASSET: &str = "BackPaint.exe";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
+const MAX_UPDATE_BINARY_BYTES: u64 = 150 * 1024 * 1024; // 150 MiB safety cap
+const MAX_SIGNATURE_BYTES: usize = 64 * 1024; // 64 KiB cap (covers Ed25519 and SLH-DSA minisig)
+
+/// Minisign public key used to verify detached release signatures (`<asset>.minisig` or `<asset>.sig`).
+///
+/// Provision by generating a keypair with `minisign -G`, storing the secret key in the
+/// `MINISIGN_SECRET_KEY` GitHub Actions secret, and pasting the public key base64 line
+/// (starting with `RW...` for Ed25519 or `U0...` for SLH-DSA) here.
+///
+/// Can also be supplied at runtime via `BACKPAINT_UPDATE_PUBKEY`.
+/// While empty, updates still enforce fail-closed SHA-256 verification and log a warning.
+pub const RELEASE_SIGNING_PUBKEY: &str = "";
+
+/// Returns the active release signing public key from `BACKPAINT_UPDATE_PUBKEY` or
+/// [`RELEASE_SIGNING_PUBKEY`], if configured.
+pub fn active_signing_pubkey() -> Option<String> {
+    if let Ok(env_key) = std::env::var("BACKPAINT_UPDATE_PUBKEY") {
+        let trimmed = env_key.trim();
+        if !trimmed.is_empty() {
+            return Some(trimmed.to_string());
+        }
+    }
+    let compiled = RELEASE_SIGNING_PUBKEY.trim();
+    if !compiled.is_empty() {
+        Some(compiled.to_string())
+    } else {
+        None
+    }
+}
+
+const ALLOWED_UPDATE_HOSTS: &[&str] = &[
+    "github.com",
+    "api.github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+    "github-releases.githubusercontent.com",
+];
+
+/// Verifies that a URL uses HTTPS and targets an allowlisted GitHub release host.
+pub fn is_allowed_update_url(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // Reject userinfo (`user:pass@host`) tricks.
+    if authority.contains('@') || authority.is_empty() {
+        return false;
+    }
+    let host = authority
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    ALLOWED_UPDATE_HOSTS.iter().any(|allowed| host == *allowed)
+}
 
 pub fn latest_release_api_url() -> String {
     format!("https://api.github.com/repos/{GITHUB_REPO}/releases/latest")
@@ -68,6 +124,7 @@ pub struct UpdateInfo {
     pub is_zip: bool,
     pub expected_sha256: Option<String>,
     pub checksums_url: Option<String>,
+    pub signature_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -200,6 +257,73 @@ pub fn verify_sha256(bytes: &[u8], expected_hex: &str) -> Result<()> {
     }
 }
 
+fn find_signature_asset_url(assets: &[ReleaseAsset], asset_name: &str) -> Option<String> {
+    let minisig_name = format!("{asset_name}.minisig");
+    if let Some(a) = assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&minisig_name))
+    {
+        return Some(a.browser_download_url.clone());
+    }
+    let sig_name = format!("{asset_name}.sig");
+    assets
+        .iter()
+        .find(|a| a.name.eq_ignore_ascii_case(&sig_name))
+        .map(|a| a.browser_download_url.clone())
+}
+
+fn parse_minisign_pubkey(pubkey_str: &str) -> Result<PublicKey> {
+    let trimmed = pubkey_str.trim_start_matches('\u{feff}').trim();
+    if trimmed.is_empty() {
+        return Err(anyhow!("Signing public key is empty."));
+    }
+    let result = if trimmed.contains('\n') {
+        PublicKey::decode(trimmed)
+    } else {
+        PublicKey::from_base64(trimmed)
+    };
+    result.map_err(|e| anyhow!("Invalid minisign public key: {e}"))
+}
+
+/// Verifies a detached minisign signature (pre-hashed Ed25519 `ED` or post-quantum SLH-DSA `SL`)
+/// over `data` using `pubkey_str` (either a base64 public key line or a full `minisign.pub` string).
+/// Legacy unhashed `Ed` signatures are rejected.
+pub fn verify_detached_signature(data: &[u8], sig_bytes: &[u8], pubkey_str: &str) -> Result<()> {
+    let public_key = parse_minisign_pubkey(pubkey_str)?;
+    let sig_text = std::str::from_utf8(sig_bytes)
+        .map_err(|_| anyhow!("Invalid signature encoding (expected UTF-8 minisign format)."))?;
+    let sig_trimmed = sig_text.trim_start_matches('\u{feff}').trim();
+    if sig_trimmed.is_empty() {
+        return Err(anyhow!("Signature file is empty."));
+    }
+    let signature =
+        Signature::decode(sig_trimmed).map_err(|e| anyhow!("Malformed minisign signature: {e}"))?;
+    public_key
+        .verify(data, &signature, false)
+        .map_err(|e| anyhow!("Cryptographic signature verification failed: {e}"))
+}
+
+fn validate_signature_url_if_required<'a>(
+    info: &'a UpdateInfo,
+    active_pubkey: Option<&str>,
+) -> Result<Option<&'a str>> {
+    if active_pubkey.is_none() {
+        return Ok(None);
+    }
+    let sig_url = info.signature_url.as_deref().ok_or_else(|| {
+        anyhow!(
+            "Missing detached signature asset for {} — aborting update for safety.",
+            info.asset_name
+        )
+    })?;
+    if !is_allowed_update_url(sig_url) {
+        return Err(anyhow!(
+            "Invalid update signature URL (must be HTTPS on GitHub Releases)."
+        ));
+    }
+    Ok(Some(sig_url))
+}
+
 pub fn check_for_update() -> Result<UpdateCheckResult> {
     let api_url = latest_release_api_url();
     let client = sources::build_http_client(15)?;
@@ -263,6 +387,8 @@ pub fn check_for_update() -> Result<UpdateCheckResult> {
         .find(|a| a.name.eq_ignore_ascii_case(CHECKSUMS_ASSET))
         .map(|a| a.browser_download_url.clone());
 
+    let signature_url = find_signature_asset_url(&payload.assets, &asset.name);
+
     let expected_sha256 = asset
         .digest
         .as_deref()
@@ -294,6 +420,7 @@ pub fn check_for_update() -> Result<UpdateCheckResult> {
             is_zip,
             expected_sha256,
             checksums_url,
+            signature_url,
         }),
     })
 }
@@ -334,12 +461,26 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<()> {
 
     let idx = matched_idx
         .ok_or_else(|| anyhow!("Could not find BackPaint binary inside update archive"))?;
-    let mut entry = archive.by_index(idx)?;
+    let entry = archive.by_index(idx)?;
+    if entry.size() > MAX_UPDATE_BINARY_BYTES {
+        return Err(anyhow!(
+            "Update binary exceeds maximum allowed size ({} bytes).",
+            MAX_UPDATE_BINARY_BYTES
+        ));
+    }
     if let Some(parent) = dest_exe.parent() {
         fs::create_dir_all(parent)?;
     }
     let mut out = File::create(dest_exe).context("Failed to create staged update binary")?;
-    io::copy(&mut entry, &mut out).context("Failed to extract update binary")?;
+    let copied = io::copy(
+        &mut entry.take(MAX_UPDATE_BINARY_BYTES.saturating_add(1)),
+        &mut out,
+    )
+    .context("Failed to extract update binary")?;
+    if copied > MAX_UPDATE_BINARY_BYTES {
+        let _ = fs::remove_file(dest_exe);
+        return Err(anyhow!("Extracted update binary exceeded safe size limit."));
+    }
     out.sync_all().ok();
     #[cfg(unix)]
     {
@@ -349,10 +490,59 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBuf> {
-    if !info.download_url.starts_with("https://") {
-        return Err(anyhow!("Invalid update URL (HTTPS required)."));
+fn validate_binary_header(path: &Path) -> Result<()> {
+    let mut head = [0u8; 8];
+    let mut f = File::open(path)?;
+    let n = f.read(&mut head)?;
+    if n < 4 {
+        return Err(anyhow!("Update binary too small or corrupted"));
     }
+    #[cfg(target_os = "windows")]
+    {
+        if &head[..2] != b"MZ" {
+            return Err(anyhow!("Downloaded file is not a valid Windows executable."));
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if &head[..4] != b"\x7fELF" {
+            return Err(anyhow!("Downloaded file is not a valid Linux ELF executable."));
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let magic4 = [head[0], head[1], head[2], head[3]];
+        let is_thin_macho = matches!(
+            magic4,
+            [0xFE, 0xED, 0xFA, 0xCE]
+                | [0xCE, 0xFA, 0xED, 0xFE]
+                | [0xFE, 0xED, 0xFA, 0xCF]
+                | [0xCF, 0xFA, 0xED, 0xFE]
+        );
+        // Distinguish Mach-O universal fat binaries (nfat_arch typically 1..=16) from Java .class files (major version >= 45).
+        let is_fat_macho = if magic4 == [0xCA, 0xFE, 0xBA, 0xBE] && n >= 8 {
+            let nfat_arch = u32::from_be_bytes([head[4], head[5], head[6], head[7]]);
+            (1..=16).contains(&nfat_arch)
+        } else {
+            false
+        };
+        if !is_thin_macho && !is_fat_macho {
+            return Err(anyhow!("Downloaded file is not a valid macOS Mach-O executable."));
+        }
+    }
+    Ok(())
+}
+
+pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBuf> {
+    if !is_allowed_update_url(&info.download_url) {
+        return Err(anyhow!(
+            "Invalid update URL (must be HTTPS on GitHub Releases)."
+        ));
+    }
+
+    let signing_pubkey = active_signing_pubkey();
+    let required_sig_url = validate_signature_url_if_required(info, signing_pubkey.as_deref())?
+        .map(str::to_string);
 
     let target_dir = target_exe
         .parent()
@@ -378,27 +568,53 @@ pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBu
         info.version, info.asset_name
     ));
 
-    let bytes = sources::download_bytes_with_retry(&info.download_url, 120, 1)
-        .context("Failed to download update archive from GitHub")?;
+    let bytes = sources::download_bytes_with_limit(
+        &info.download_url,
+        120,
+        1,
+        sources::MAX_UPDATE_ARCHIVE_BYTES,
+    )
+    .context("Failed to download update archive from GitHub")?;
 
     let expected = info.expected_sha256.clone().or_else(|| {
         let sums_url = info.checksums_url.as_deref()?;
-        if !sums_url.starts_with("https://") {
+        if !is_allowed_update_url(sums_url) {
             return None;
         }
-        let sums_bytes = sources::download_bytes_with_retry(sums_url, 20, 0).ok()?;
+        let sums_bytes = sources::download_bytes_with_limit(
+            sums_url,
+            20,
+            0,
+            sources::MAX_JSON_BYTES,
+        )
+        .ok()?;
         let sums_text = String::from_utf8_lossy(&sums_bytes);
         parse_sha256_from_sums(&sums_text, &info.asset_name)
     });
 
-    if let Some(hash) = expected.as_deref() {
-        verify_sha256(&bytes, hash)?;
-        logger::info(&format!("Verified SHA-256 for {}", info.asset_name));
-    } else {
-        logger::warn(&format!(
-            "No SHA-256 checksum found for {} — skipping verification.",
+    // Fail-closed: refuse to install unverified binaries.
+    let Some(hash) = expected.as_deref() else {
+        return Err(anyhow!(
+            "No SHA-256 checksum found for {} — aborting update for safety.",
             info.asset_name
         ));
+    };
+    verify_sha256(&bytes, hash)?;
+    logger::info(&format!("Verified SHA-256 for {}", info.asset_name));
+
+    if let (Some(pubkey), Some(sig_url)) = (signing_pubkey.as_deref(), required_sig_url.as_deref())
+    {
+        let sig_bytes = sources::download_bytes_with_limit(sig_url, 20, 0, MAX_SIGNATURE_BYTES)
+            .context("Failed to download detached update signature from GitHub")?;
+        verify_detached_signature(&bytes, &sig_bytes, pubkey)?;
+        logger::info(&format!(
+            "Verified detached signature for {}",
+            info.asset_name
+        ));
+    } else {
+        logger::warn(
+            "No release signing public key configured (RELEASE_SIGNING_PUBKEY / BACKPAINT_UPDATE_PUBKEY); proceeding with SHA-256 verification only.",
+        );
     }
 
     let tmp_dir =
@@ -419,44 +635,7 @@ pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBu
         } else {
             fs::write(&staged_exe, &bytes)?;
         }
-        #[cfg(target_os = "windows")]
-        {
-            let mut head = [0u8; 2];
-            let mut f = File::open(&staged_exe)?;
-            f.read_exact(&mut head)
-                .context("Update binary too small or corrupted")?;
-            if &head != b"MZ" {
-                return Err(anyhow!("Downloaded file is not a valid Windows executable."));
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            let mut head = [0u8; 4];
-            let mut f = File::open(&staged_exe)?;
-            f.read_exact(&mut head)
-                .context("Update binary too small or corrupted")?;
-            if &head != b"\x7fELF" {
-                return Err(anyhow!("Downloaded file is not a valid Linux ELF executable."));
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            let mut head = [0u8; 4];
-            let mut f = File::open(&staged_exe)?;
-            f.read_exact(&mut head)
-                .context("Update binary too small or corrupted")?;
-            let valid_macho = matches!(
-                head,
-                [0xFE, 0xED, 0xFA, 0xCE]
-                    | [0xCE, 0xFA, 0xED, 0xFE]
-                    | [0xFE, 0xED, 0xFA, 0xCF]
-                    | [0xCF, 0xFA, 0xED, 0xFE]
-                    | [0xCA, 0xFE, 0xBA, 0xBE]
-            );
-            if !valid_macho {
-                return Err(anyhow!("Downloaded file is not a valid macOS Mach-O executable."));
-            }
-        }
+        validate_binary_header(&staged_exe)?;
         Ok(())
     })();
 
@@ -481,47 +660,59 @@ pub fn apply_staged_update(staged_exe: &Path, target_exe: &Path, relaunch: bool)
         if let Err(e) = fs::rename(staged_exe, target_exe) {
             // Roll back immediately if replacing fails.
             let _ = fs::rename(&backup_exe, target_exe);
-            return Err(anyhow!("Không thể thay thế tệp thực thi: {e}"));
+            return Err(anyhow!("Failed to replace executable: {e}"));
         }
         logger::info(&format!(
-            "Đã cập nhật {} thành công (bản cũ tạm lưu tại {}).",
+            "Updated {} successfully (backup at {}).",
             target_exe.display(),
             backup_exe.display()
         ));
         if relaunch {
-            // Give the current process ~1s to release single-instance lock before relaunching.
-            let target_str = target_exe.to_string_lossy().to_string();
-            let script = format!("ping -n 2 127.0.0.1 >nul & start \"\" \"{target_str}\"");
-            let _ = Command::new("cmd.exe")
-                .args(["/C", &script])
+            // Pass path via environment variable to avoid shell metacharacter injection.
+            let _ = Command::new("powershell.exe")
+                .args([
+                    "-NoProfile",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    "Start-Sleep -Seconds 1; Start-Process -FilePath $env:BP_TARGET",
+                ])
+                .env("BP_TARGET", target_exe.as_os_str())
                 .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
                 .spawn();
         }
         return Ok(());
     }
 
-    // Fallback: spawn a tiny hidden cmd helper to wait and swap after exit.
-    let target_str = target_exe.to_string_lossy().to_string();
-    let staged_str = staged_exe.to_string_lossy().to_string();
-    let restart_cmd = if relaunch {
-        format!(" & start \"\" \"{target_str}\"")
+    // Fallback: spawn a hidden PowerShell helper passing paths exclusively via env vars.
+    let script = if relaunch {
+        "Start-Sleep -Seconds 2; Move-Item -LiteralPath $env:BP_STAGED -Destination $env:BP_TARGET -Force; Start-Process -FilePath $env:BP_TARGET"
     } else {
-        String::new()
+        "Start-Sleep -Seconds 2; Move-Item -LiteralPath $env:BP_STAGED -Destination $env:BP_TARGET -Force"
     };
-    let script = format!(
-        "ping -n 3 127.0.0.1 >nul & move /Y \"{staged_str}\" \"{target_str}\" >nul{restart_cmd}"
-    );
-    Command::new("cmd.exe")
-        .args(["/C", &script])
+    Command::new("powershell.exe")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", script])
+        .env("BP_STAGED", staged_exe.as_os_str())
+        .env("BP_TARGET", target_exe.as_os_str())
         .creation_flags(0x0800_0000)
         .spawn()
-        .context("Không thể khởi chạy tiến trình hoàn tất cập nhật")?;
+        .context("Failed to launch update completion helper")?;
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
-pub fn apply_staged_update(staged_exe: &Path, target_exe: &Path, _relaunch: bool) -> Result<()> {
+pub fn apply_staged_update(staged_exe: &Path, target_exe: &Path, relaunch: bool) -> Result<()> {
     fs::rename(staged_exe, target_exe)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(target_exe, fs::Permissions::from_mode(0o755));
+    }
+    if relaunch {
+        let mut cmd = std::process::Command::new("sh");
+        cmd.args(["-c", "sleep 1; exec \"$1\"", "_", &target_exe.to_string_lossy()]);
+        crate::os::platform::spawn_detached(&mut cmd);
+    }
     Ok(())
 }
 
@@ -643,5 +834,165 @@ mod tests {
         extract_exe_from_zip(&zip_path, &dst_exe).unwrap();
         assert_eq!(fs::read(&dst_exe).unwrap(), b"FAKE_BIN");
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn allowlists_only_github_https_update_urls() {
+        assert!(is_allowed_update_url(
+            "https://github.com/Tiendat99/BackPaint/releases/download/v1.2.1/BackPaint-win64.zip"
+        ));
+        assert!(is_allowed_update_url(
+            "https://objects.githubusercontent.com/some/asset"
+        ));
+        assert!(!is_allowed_update_url(
+            "http://github.com/Tiendat99/BackPaint/releases/download/v1.2.1/BackPaint-win64.zip"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://evil.example/github.com/BackPaint.zip"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com@evil.example/BackPaint.zip"
+        ));
+        assert!(!is_allowed_update_url(
+            "https://github.com.evil.example/BackPaint.zip"
+        ));
+    }
+
+    const TEST_ED25519_PUBKEY: &str = "RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3";
+    const TEST_ED25519_PUBKEY_FILE: &str = "untrusted comment: minisign public key\nRWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3\n";
+    const TEST_ED25519_PREHASHED_SIG: &str = "untrusted comment: signature from minisign secret key\nRUQf6LRCGA9i559r3g7V1qNyJDApGip8MfqcadIgT9CuhV3EMhHoN1mGTkUidF/z7SrlQgXdy8ofjb7bNJJylDOocrCo8KLzZwo=\ntrusted comment: timestamp:1556193335\tfile:test\ny/rUw2y8/hOUYjZU71eHp/Wo1KZ40fGy2VJEDl34XMJM+TX48Ss/17u3IvIfbVR1FkZZSNCisQbuQY+bHwhEBg==";
+    const TEST_ED25519_LEGACY_SIG: &str = "untrusted comment: signature from minisign secret key\nRWQf6LRCGA9i59SLOFxz6NxvASXDJeRtuZykwQepbDEGt87ig1BNpWaVWuNrm73YiIiJbq71Wi+dP9eKL8OC351vwIasSSbXxwA=\ntrusted comment: timestamp:1555779966\tfile:test\nQtKMXWyYcwdpZAlPF7tE2ENJkRd1ujvKjlj1m9RtHTBnZPa5WKU5uWRs5GoP5M/VqE81QFuMKI5k/SfNQUaOAA==";
+    const TEST_OTHER_PUBKEY: &str = "U0wBI0VniavN7yAhIiMkJSYnKCkqKywtLi+ZDOYph5KxKIRqjko6aJVM";
+
+    #[test]
+    fn verifies_valid_minisign_signature_formats() {
+        assert!(
+            verify_detached_signature(b"test", TEST_ED25519_PREHASHED_SIG.as_bytes(), TEST_ED25519_PUBKEY)
+                .is_ok()
+        );
+        assert!(
+            verify_detached_signature(
+                b"test",
+                TEST_ED25519_PREHASHED_SIG.as_bytes(),
+                TEST_ED25519_PUBKEY_FILE
+            )
+            .is_ok()
+        );
+        let crlf_sig = format!("\u{feff}{}\r\n", TEST_ED25519_PREHASHED_SIG.replace('\n', "\r\n"));
+        assert!(
+            verify_detached_signature(b"test", crlf_sig.as_bytes(), TEST_ED25519_PUBKEY).is_ok()
+        );
+    }
+
+    #[test]
+    fn rejects_tampered_payload_wrong_key_and_malformed_signatures() {
+        // Tampered payload
+        assert!(
+            verify_detached_signature(b"Test", TEST_ED25519_PREHASHED_SIG.as_bytes(), TEST_ED25519_PUBKEY)
+                .is_err()
+        );
+        // Tampered trusted comment
+        let tampered_comment = TEST_ED25519_PREHASHED_SIG.replace("file:test", "file:evil");
+        assert!(
+            verify_detached_signature(b"test", tampered_comment.as_bytes(), TEST_ED25519_PUBKEY)
+                .is_err()
+        );
+        // Wrong public key (different algorithm/key id)
+        assert!(
+            verify_detached_signature(b"test", TEST_ED25519_PREHASHED_SIG.as_bytes(), TEST_OTHER_PUBKEY)
+                .is_err()
+        );
+        // Legacy unhashed Ed25519 signature rejected
+        assert!(
+            verify_detached_signature(b"test", TEST_ED25519_LEGACY_SIG.as_bytes(), TEST_ED25519_PUBKEY)
+                .is_err()
+        );
+        // Malformed / empty / non-UTF-8 signatures and empty / invalid pubkey
+        assert!(verify_detached_signature(b"test", b"", TEST_ED25519_PUBKEY).is_err());
+        assert!(verify_detached_signature(b"test", &[0xff, 0xfe], TEST_ED25519_PUBKEY).is_err());
+        assert!(verify_detached_signature(b"test", b"not a signature", TEST_ED25519_PUBKEY).is_err());
+        assert!(verify_detached_signature(b"test", TEST_ED25519_PREHASHED_SIG.as_bytes(), "").is_err());
+        assert!(
+            verify_detached_signature(b"test", TEST_ED25519_PREHASHED_SIG.as_bytes(), "invalid!!!")
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn finds_signature_asset_preferring_minisig() {
+        let with_both = vec![
+            ReleaseAsset {
+                name: "BackPaint-win64.zip.sig".into(),
+                browser_download_url: "https://github.com/a/b/sig".into(),
+                size: 100,
+                digest: None,
+            },
+            ReleaseAsset {
+                name: "BackPaint-win64.zip.minisig".into(),
+                browser_download_url: "https://github.com/a/b/minisig".into(),
+                size: 100,
+                digest: None,
+            },
+        ];
+        assert_eq!(
+            find_signature_asset_url(&with_both, "BackPaint-win64.zip").as_deref(),
+            Some("https://github.com/a/b/minisig")
+        );
+
+        let sig_only = vec![ReleaseAsset {
+            name: "BackPaint-win64.zip.sig".into(),
+            browser_download_url: "https://github.com/a/b/sig".into(),
+            size: 100,
+            digest: None,
+        }];
+        assert_eq!(
+            find_signature_asset_url(&sig_only, "BackPaint-win64.zip").as_deref(),
+            Some("https://github.com/a/b/sig")
+        );
+
+        assert!(find_signature_asset_url(&[], "BackPaint-win64.zip").is_none());
+    }
+
+    #[test]
+    fn enforces_allowlisted_signature_url_when_pubkey_configured() {
+        let make_info = |sig_url: Option<&str>| UpdateInfo {
+            version: "1.2.2".into(),
+            tag_name: "v1.2.2".into(),
+            title: "t".into(),
+            release_notes: String::new(),
+            html_url: "https://github.com/Tiendat99/BackPaint/releases/tag/v1.2.2".into(),
+            asset_name: "BackPaint-linux-x64.zip".into(),
+            download_url: "https://github.com/Tiendat99/BackPaint/releases/download/v1.2.2/BackPaint-linux-x64.zip".into(),
+            asset_size: 10,
+            is_zip: true,
+            expected_sha256: None,
+            checksums_url: None,
+            signature_url: sig_url.map(str::to_string),
+        };
+
+        // No pubkey configured -> signature optional
+        assert_eq!(
+            validate_signature_url_if_required(&make_info(None), None).unwrap(),
+            None
+        );
+        // Pubkey configured + missing signature -> fail closed
+        assert!(
+            validate_signature_url_if_required(&make_info(None), Some(TEST_ED25519_PUBKEY)).is_err()
+        );
+        // Pubkey configured + untrusted host -> fail closed
+        assert!(
+            validate_signature_url_if_required(
+                &make_info(Some("https://evil.example/BackPaint.minisig")),
+                Some(TEST_ED25519_PUBKEY)
+            )
+            .is_err()
+        );
+        // Pubkey configured + allowlisted GitHub HTTPS URL -> ok
+        let valid_url = "https://github.com/Tiendat99/BackPaint/releases/download/v1.2.2/BackPaint-linux-x64.zip.minisig";
+        assert_eq!(
+            validate_signature_url_if_required(&make_info(Some(valid_url)), Some(TEST_ED25519_PUBKEY))
+                .unwrap(),
+            Some(valid_url)
+        );
     }
 }

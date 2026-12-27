@@ -58,7 +58,7 @@ fn fhd_url(img: &BingImage) -> String {
 pub fn fetch_random(cfg: &AppConfig, recent_keys: &HashSet<String>) -> Result<FetchedImage> {
     let resp: BingArchive = download_json_with_retry(&archive_url(&cfg.bing_market), 15, 2)?;
     if resp.images.is_empty() {
-        return Err(anyhow!("Bing Daily không trả về ảnh nào."));
+        return Err(anyhow!("Bing Daily returned no images."));
     }
     let fresh: Vec<&BingImage> = resp
         .images
@@ -71,7 +71,7 @@ pub fn fetch_random(cfg: &AppConfig, recent_keys: &HashSet<String>) -> Result<Fe
     } else {
         Some(&resp.images[0])
     }
-    .ok_or_else(|| anyhow!("Không chọn được ảnh Bing Daily."))?;
+    .ok_or_else(|| anyhow!("Could not select a Bing Daily image."))?;
 
     let primary = uhd_url(picked);
     let bytes = download_bytes_with_retry(&primary, 25, 1)
@@ -117,6 +117,7 @@ pub fn browse(cfg: &AppConfig) -> Result<Vec<BrowseItem>> {
                 source_label: "Bing Daily 4K".to_string(),
                 resolution: "UHD / 4K".to_string(),
                 copyright: i.copyright,
+                download_location: String::new(),
             }
         })
         .collect())

@@ -1,0 +1,35 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Back Pain't
+GenericName=Wallpaper Manager
+Comment=Desktop wallpaper manager with gentle, game-safe posture breaks
+Exec=BackPaint
+TryExec=BackPaint
+Icon=backpaint
+Terminal=false
+Categories=Utility;Settings;DesktopSettings;
+Keywords=wallpaper;background;posture;break;reminder;bing;wallhaven;nasa;
+StartupNotify=true
+StartupWMClass=BackPaint
+Actions=Next;Prev;Favorite;ToggleIcons;Remind;
+
+[Desktop Action Next]
+Name=New Wallpaper
+Exec=BackPaint --next --force
+
+[Desktop Action Prev]
+Name=Previous Wallpaper
+Exec=BackPaint --prev
+
+[Desktop Action Favorite]
+Name=Save to Favorites
+Exec=BackPaint --favorite
+
+[Desktop Action ToggleIcons]
+Name=Toggle Desktop Icons
+Exec=BackPaint --toggle-icons
+
+[Desktop Action Remind]
+Name=Show Posture Reminder
+Exec=BackPaint --remind

@@ -1,7 +1,9 @@
 use crate::config::AppConfig;
 use crate::i18n::Lang;
 use chrono::Timelike;
-use image::{DynamicImage, Rgba, RgbaImage};
+#[cfg(test)]
+use image::{DynamicImage, RgbaImage};
+use image::Rgba;
 
 /// Toggle desktop icons visibility without restarting Explorer / losing wallpaper.
 /// - Windows: sends WM_COMMAND (0x7402) to SHELLDLL_DefView inside Progman / WorkerW.
@@ -74,6 +76,7 @@ pub fn toggle_desktop_icons() -> bool {
         .map(|o| o.status.success())
         .unwrap_or(false);
     if ok {
+        crate::logger::warn("Restarting Finder to apply desktop icon visibility change.");
         let _ = std::process::Command::new("killall").arg("Finder").spawn();
     }
     ok
@@ -81,7 +84,43 @@ pub fn toggle_desktop_icons() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn toggle_desktop_icons() -> bool {
-    // GNOME / Ubuntu (desktop-icons / DING)
+    // Cinnamon (Nemo)
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.nemo.desktop", "show-desktop-icons"])
+        .output()
+        && out.status.success()
+    {
+        let cur = String::from_utf8_lossy(&out.stdout).trim() == "true";
+        let next = if cur { "false" } else { "true" };
+        return std::process::Command::new("gsettings")
+            .args(["set", "org.nemo.desktop", "show-desktop-icons", next])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+    }
+
+    // Modern Ubuntu / GNOME Shell DING extension
+    if let Ok(out) = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.shell.extensions.ding", "show-home"])
+        .output()
+        && out.status.success()
+    {
+        let cur = String::from_utf8_lossy(&out.stdout).trim() == "true";
+        let next = if cur { "false" } else { "true" };
+        let ok1 = std::process::Command::new("gsettings")
+            .args(["set", "org.gnome.shell.extensions.ding", "show-home", next])
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        let _ = std::process::Command::new("gsettings")
+            .args(["set", "org.gnome.shell.extensions.ding", "show-trash", next])
+            .output();
+        if ok1 {
+            return true;
+        }
+    }
+
+    // Older GNOME / Ubuntu fallback
     if let Ok(out) = std::process::Command::new("gsettings")
         .args(["get", "org.gnome.desktop.background", "show-desktop-icons"])
         .output()
@@ -128,47 +167,55 @@ pub fn time_of_day_gains(hour: u32) -> (f32, f32, f32, f32) {
     }
 }
 
-/// Apply subtle time-of-day warmth and brightness adjustment to an image.
-pub fn apply_time_of_day_filter(img: &DynamicImage, hour: u32) -> DynamicImage {
+/// Apply subtle time-of-day warmth and brightness adjustment directly in-place on an RGB buffer.
+pub fn apply_time_of_day_rgb(rgb: &mut image::RgbImage, hour: u32) {
     let (rg, gg, bg, br) = time_of_day_gains(hour);
     if (rg - 1.0).abs() < 0.001
         && (gg - 1.0).abs() < 0.001
         && (bg - 1.0).abs() < 0.001
         && (br - 1.0).abs() < 0.001
     {
-        return img.clone();
+        return;
     }
 
-    let mut out = img.to_rgba8();
-    for px in out.pixels_mut() {
+    for px in rgb.pixels_mut() {
         px[0] = ((px[0] as f32) * rg * br).clamp(0.0, 255.0) as u8;
         px[1] = ((px[1] as f32) * gg * br).clamp(0.0, 255.0) as u8;
         px[2] = ((px[2] as f32) * bg * br).clamp(0.0, 255.0) as u8;
     }
-    DynamicImage::ImageRgba8(out)
 }
 
 /// Apply configured time-of-day filter using the local system hour.
-pub fn apply_time_of_day_now(img: &DynamicImage, cfg: &AppConfig) -> DynamicImage {
+pub fn apply_time_of_day_now_rgb(rgb: &mut image::RgbImage, cfg: &AppConfig) {
     if !cfg.time_of_day_filter {
-        return img.clone();
+        return;
     }
-    apply_time_of_day_filter(img, chrono::Local::now().hour())
+    apply_time_of_day_rgb(rgb, chrono::Local::now().hour());
 }
 
-/// Bake a minimal translucent corner card (0% background CPU) onto the wallpaper
-/// containing the clock, date, and/or a crisp Back Pain't reminder tagline.
-pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> DynamicImage {
+/// Returns a concise ASCII-safe tagline compatible with the built-in 5x7 bitmap font.
+fn overlay_tagline(lang: Lang) -> &'static str {
+    match lang {
+        Lang::Vi => "THANG LUNG LEN NAO!",
+        Lang::Fr => "TIENS-TOI DROIT!",
+        Lang::Es => "ENDEREZA LA ESPALDA!",
+        Lang::De => "SITZ GERADE!",
+        _ => "UN-SHRIMP YOUR SPINE!",
+    }
+}
+
+/// Bake a minimal translucent corner card (0% background CPU) onto an RGB image.
+/// Note: baked clock reflects the snapshot time when the wallpaper was last applied.
+pub fn bake_overlay_rgb(out: &mut image::RgbImage, cfg: &AppConfig, lang: Lang) {
     if !cfg.overlay_enabled
         || (!cfg.overlay_show_clock && !cfg.overlay_show_date && !cfg.overlay_show_reminder)
     {
-        return img.clone();
+        return;
     }
 
-    let mut out = img.to_rgba8();
     let (w, h) = out.dimensions();
     if w < 480 || h < 240 {
-        return DynamicImage::ImageRgba8(out);
+        return;
     }
 
     let now = chrono::Local::now();
@@ -179,8 +226,8 @@ pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> Dynamic
     let mut lines: Vec<(String, u32, Rgba<u8>)> = Vec::new();
     if cfg.overlay_show_clock {
         lines.push((
-            now.format("%H:%M").to_string(),
-            scale + 2,
+            format!("{} SNAP", now.format("%H:%M")),
+            scale + 1,
             Rgba([255, 255, 255, 245]),
         ));
     }
@@ -193,7 +240,7 @@ pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> Dynamic
     }
     if cfg.overlay_show_reminder {
         lines.push((
-            "UN-SHRIMP YOUR SPINE!".to_string(),
+            overlay_tagline(lang).to_string(),
             scale.saturating_sub(1).max(1),
             Rgba([245, 158, 11, 250]),
         ));
@@ -201,7 +248,7 @@ pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> Dynamic
 
     let max_text_w = lines
         .iter()
-        .map(|(txt, sc, _)| txt.len() as u32 * 6 * sc)
+        .map(|(txt, sc, _)| txt.chars().count() as u32 * 6 * sc)
         .max()
         .unwrap_or(120);
     let total_text_h: u32 = lines
@@ -216,9 +263,9 @@ pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> Dynamic
     let y0 = margin;
 
     // Translucent dark slate card (#0f172a) + amber accent stripe (#f59e0b)
-    blend_rounded_rect(&mut out, x0, y0, card_w, card_h, 14, Rgba([15, 23, 42, 178]));
-    blend_rect(
-        &mut out,
+    blend_rounded_rect_rgb(out, x0, y0, card_w, card_h, 14, Rgba([15, 23, 42, 178]));
+    blend_rect_rgb(
+        out,
         x0 + 10,
         y0 + 14,
         4,
@@ -229,15 +276,20 @@ pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, _lang: Lang) -> Dynamic
     let mut ty = y0 + pad;
     let tx = x0 + pad + 10;
     for (txt, sc, color) in lines {
-        draw_text_5x7(&mut out, tx, ty, &txt, sc, color);
+        draw_text_5x7_rgb(out, tx, ty, &txt, sc, color);
         ty += 7 * sc + 6;
     }
-
-    DynamicImage::ImageRgba8(out)
 }
 
-fn draw_text_5x7(
-    img: &mut RgbaImage,
+#[cfg(test)]
+pub fn bake_overlay(img: &DynamicImage, cfg: &AppConfig, lang: Lang) -> DynamicImage {
+    let mut rgb = img.to_rgb8();
+    bake_overlay_rgb(&mut rgb, cfg, lang);
+    DynamicImage::ImageRgb8(rgb)
+}
+
+fn draw_text_5x7_rgb(
+    img: &mut image::RgbImage,
     x0: u32,
     y0: u32,
     text: &str,
@@ -250,7 +302,7 @@ fn draw_text_5x7(
         for (ry, row) in rows.iter().enumerate() {
             for rx in 0..5u32 {
                 if (row >> (4 - rx)) & 1 == 1 {
-                    blend_rect(
+                    blend_rect_rgb(
                         img,
                         cx + rx * scale,
                         y0 + (ry as u32) * scale,
@@ -265,7 +317,7 @@ fn draw_text_5x7(
     }
 }
 
-/// Crisp compact 5×7 bitmap glyphs for clock, date, and short English taglines.
+/// Complete uppercase A-Z, 0-9, and common punctuation 5x7 bitmap glyphs.
 fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch {
         '0' => [0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E],
@@ -294,22 +346,28 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         'N' => [0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11],
         'O' => [0x0E, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         'P' => [0x1E, 0x11, 0x11, 0x1E, 0x10, 0x10, 0x10],
+        'Q' => [0x0E, 0x11, 0x11, 0x11, 0x15, 0x12, 0x0D],
         'R' => [0x1E, 0x11, 0x11, 0x1E, 0x14, 0x12, 0x11],
         'S' => [0x0F, 0x10, 0x10, 0x0E, 0x01, 0x01, 0x1E],
         'T' => [0x1F, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
         'U' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0E],
         'V' => [0x11, 0x11, 0x11, 0x11, 0x11, 0x0A, 0x04],
         'W' => [0x11, 0x11, 0x11, 0x15, 0x15, 0x1B, 0x11],
+        'X' => [0x11, 0x11, 0x0A, 0x04, 0x0A, 0x11, 0x11],
         'Y' => [0x11, 0x11, 0x0A, 0x04, 0x04, 0x04, 0x04],
+        'Z' => [0x1F, 0x01, 0x02, 0x04, 0x08, 0x10, 0x1F],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
         '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
+        ',' => [0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x08],
+        '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
         '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
         _ => [0x00; 7],
     }
 }
 
-fn blend_rect(img: &mut RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, color: Rgba<u8>) {
+fn blend_rect_rgb(img: &mut image::RgbImage, x0: u32, y0: u32, rw: u32, rh: u32, color: Rgba<u8>) {
     let (w, h) = img.dimensions();
     let a = color[3] as f32 / 255.0;
     let inv = 1.0 - a;
@@ -323,8 +381,8 @@ fn blend_rect(img: &mut RgbaImage, x0: u32, y0: u32, rw: u32, rh: u32, color: Rg
     }
 }
 
-fn blend_rounded_rect(
-    img: &mut RgbaImage,
+fn blend_rounded_rect_rgb(
+    img: &mut image::RgbImage,
     x0: u32,
     y0: u32,
     rw: u32,

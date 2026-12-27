@@ -99,11 +99,34 @@ pub fn recent_keys(limit: usize) -> HashSet<String> {
         .collect()
 }
 
+/// Returns a safe single-component filename inside `history/`, rejecting traversal attempts.
+pub fn sanitize_file_name(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        return None;
+    }
+    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
+        return None;
+    }
+    let path = Path::new(trimmed);
+    let mut comps = path.components();
+    match (comps.next(), comps.next()) {
+        (Some(std::path::Component::Normal(name)), None) => name.to_str().map(|s| s.to_string()),
+        _ => None,
+    }
+}
+
 pub fn entry_image_path(entry: &HistoryEntry) -> PathBuf {
-    let safe_name = Path::new(&entry.file_name)
-        .file_name()
-        .unwrap_or_default();
-    logger::history_dir().join(safe_name)
+    match sanitize_file_name(&entry.file_name) {
+        Some(safe_name) => logger::history_dir().join(safe_name),
+        None => logger::history_dir().join("__invalid__"),
+    }
+}
+
+fn resolve_existing_hist_file(hist_dir: &Path, raw_name: &str) -> Option<PathBuf> {
+    let safe_name = sanitize_file_name(raw_name)?;
+    let p = hist_dir.join(safe_name);
+    p.is_file().then_some(p)
 }
 
 pub fn record(
@@ -115,7 +138,12 @@ pub fn record(
     let mut data = load();
     let hist_dir = logger::history_dir();
 
-    let file_name = format!("wp_{}.jpg", Utc::now().format("%Y%m%d_%H%M%S_%3f"));
+    let suffix = &uuid::Uuid::new_v4().simple().to_string()[..8];
+    let file_name = format!(
+        "wp_{}_{}.jpg",
+        Utc::now().format("%Y%m%d_%H%M%S_%3f"),
+        suffix
+    );
     let dst = hist_dir.join(&file_name);
     if fs::copy(source_jpeg_path, &dst).is_err() {
         return None;
@@ -156,13 +184,12 @@ pub fn step_back() -> Option<(HistoryEntry, PathBuf)> {
     let hist_dir = logger::history_dir();
     let mut idx = data.current_index - 1;
     while idx >= 0 {
-        if let Some(candidate) = data.items.get(idx as usize).cloned() {
-            let p = hist_dir.join(&candidate.file_name);
-            if !candidate.file_name.is_empty() && p.exists() {
-                data.current_index = idx;
-                save(&data);
-                return Some((candidate, p));
-            }
+        if let Some(candidate) = data.items.get(idx as usize).cloned()
+            && let Some(p) = resolve_existing_hist_file(&hist_dir, &candidate.file_name)
+        {
+            data.current_index = idx;
+            save(&data);
+            return Some((candidate, p));
         }
         idx -= 1;
     }
@@ -179,8 +206,7 @@ pub fn step_forward() -> Option<(HistoryEntry, PathBuf)> {
     let mut idx = (data.current_index as usize) + 1;
     while idx < data.items.len() {
         let candidate = data.items[idx].clone();
-        let p = hist_dir.join(&candidate.file_name);
-        if !candidate.file_name.is_empty() && p.exists() {
+        if let Some(p) = resolve_existing_hist_file(&hist_dir, &candidate.file_name) {
             data.current_index = idx as i32;
             save(&data);
             return Some((candidate, p));
@@ -194,10 +220,7 @@ pub fn select_index(target_idx: usize) -> Option<(HistoryEntry, PathBuf)> {
     let _guard = HISTORY_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     let mut data = load();
     let candidate = data.items.get(target_idx)?.clone();
-    let p = logger::history_dir().join(&candidate.file_name);
-    if !p.exists() {
-        return None;
-    }
+    let p = resolve_existing_hist_file(&logger::history_dir(), &candidate.file_name)?;
     data.current_index = target_idx as i32;
     save(&data);
     Some((candidate, p))
@@ -222,7 +245,7 @@ pub fn delete_index(target_idx: usize) -> bool {
 
 pub fn save_favorite(current_image_path: &Path, current_entry: Option<&HistoryEntry>) -> Result<PathBuf, String> {
     if !current_image_path.exists() {
-        return Err("Chưa có ảnh hiện tại để lưu.".to_string());
+        return Err("No current wallpaper available to save.".to_string());
     }
     let raw_label = current_entry
         .map(|e| e.source_label.as_str())
@@ -232,8 +255,8 @@ pub fn save_favorite(current_image_path: &Path, current_entry: Option<&HistoryEn
     let clean_slug = slugify_label(raw_label);
     let file_name = format!("{}_{}.jpg", Local::now().format("%Y%m%d_%H%M%S"), clean_slug);
     let dst = logger::favorites_dir().join(file_name);
-    fs::copy(current_image_path, &dst).map_err(|e| format!("Lỗi lưu ảnh yêu thích: {e}"))?;
-    logger::info(&format!("Đã lưu yêu thích: {}", dst.display()));
+    fs::copy(current_image_path, &dst).map_err(|e| format!("Failed to save favorite: {e}"))?;
+    logger::info(&format!("Saved favorite: {}", dst.display()));
     Ok(dst)
 }
 
@@ -267,17 +290,17 @@ pub fn list_favorites() -> Vec<PathBuf> {
 }
 
 fn delete_hist_file(hist_dir: &Path, file_name: &str) {
-    if !file_name.is_empty() {
-        let _ = fs::remove_file(hist_dir.join(file_name));
+    if let Some(safe_name) = sanitize_file_name(file_name) {
+        let _ = fs::remove_file(hist_dir.join(safe_name));
     }
 }
 
 fn slugify_label(raw: &str) -> String {
     let mut out = String::new();
     for ch in raw.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
+        if ch.is_alphanumeric() || ch == '-' || ch == '_' {
             out.push(ch);
-        } else if (ch == ' ' || ch == '(' || ch == ')' || ch == ':')
+        } else if (ch.is_whitespace() || ch == '(' || ch == ')' || ch == ':')
             && !out.is_empty()
             && !out.ends_with('_')
         {
@@ -285,11 +308,8 @@ fn slugify_label(raw: &str) -> String {
         }
     }
     let trimmed = out.trim_matches('_');
-    let capped = if trimmed.len() > 40 {
-        trimmed[..40].trim_matches('_')
-    } else {
-        trimmed
-    };
+    let capped: String = trimmed.chars().take(40).collect();
+    let capped = capped.trim_matches('_');
     if capped.is_empty() {
         "wallpaper".to_string()
     } else {
@@ -306,6 +326,25 @@ mod tests {
         assert_eq!(slugify_label("Wallhaven (minimal)"), "Wallhaven_minimal");
         assert_eq!(slugify_label("Local: 01_red.png"), "Local_01_redpng");
         assert_eq!(slugify_label("!!!"), "wallpaper");
+    }
+
+    #[test]
+    fn rejects_path_traversal_history_filenames() {
+        assert_eq!(sanitize_file_name("wp_123.jpg"), Some("wp_123.jpg".to_string()));
+        assert_eq!(sanitize_file_name("../secret.txt"), None);
+        assert_eq!(sanitize_file_name("..\\secret.txt"), None);
+        assert_eq!(sanitize_file_name("sub/wp.jpg"), None);
+        assert_eq!(sanitize_file_name("/etc/passwd"), None);
+        assert_eq!(sanitize_file_name(".."), None);
+        assert_eq!(sanitize_file_name("."), None);
+        assert_eq!(sanitize_file_name(""), None);
+    }
+
+    #[test]
+    fn preserves_unicode_in_slug_without_panicking() {
+        assert_eq!(slugify_label("Hình nền Đà Lạt"), "Hình_nền_Đà_Lạt");
+        let long_vi = "Hình nền thiên nhiên buổi sáng rất đẹp tại Đà Lạt Việt Nam";
+        assert!(slugify_label(long_vi).chars().count() <= 40);
     }
 
     #[test]

@@ -191,6 +191,7 @@ fn browse_library_with_query(query: &str, page_size: u32) -> Result<Vec<BrowseIt
             source_label: "NASA".to_string(),
             resolution,
             copyright: credit,
+            download_location: String::new(),
         });
     }
     Ok(out)
@@ -219,6 +220,7 @@ fn browse_apod(api_key: &str) -> Result<Vec<BrowseItem>> {
                 source_label: "NASA APOD".to_string(),
                 resolution: "HD".to_string(),
                 copyright: i.copyright.trim().to_string(),
+                download_location: String::new(),
             }
         })
         .collect())
@@ -239,7 +241,7 @@ pub fn fetch_random(cfg: &AppConfig, recent_keys: &HashSet<String>) -> Result<Fe
     }
     if items.is_empty() {
         return Err(anyhow!(
-            "Hiện chưa lấy được ảnh từ NASA. Vui lòng thử lại sau ít phút."
+            "Could not fetch NASA images right now. Please try again shortly."
         ));
     }
 
@@ -253,7 +255,7 @@ pub fn fetch_random(cfg: &AppConfig, recent_keys: &HashSet<String>) -> Result<Fe
     } else {
         items.choose(&mut rng)
     }
-    .ok_or_else(|| anyhow!("Không chọn được ảnh NASA."))?;
+    .ok_or_else(|| anyhow!("Could not select a NASA image."))?;
 
     let bytes = download_bytes_with_retry(&picked.full_url, 30, 1)?;
     Ok(FetchedImage {

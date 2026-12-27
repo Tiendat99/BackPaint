@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.singleton.1.9.0.schema.json
+PackageIdentifier: Tiendat99.BackPaint
+PackageVersion: 1.2.1
+PackageLocale: en-US
+Publisher: Tiendat99
+PublisherUrl: https://github.com/Tiendat99
+PublisherSupportUrl: https://github.com/Tiendat99/BackPaint/issues
+PackageName: Back Pain't
+PackageUrl: https://github.com/Tiendat99/BackPaint
+License: MIT
+LicenseUrl: https://github.com/Tiendat99/BackPaint/blob/main/LICENSE
+Copyright: Copyright (c) 2026 BackPaint Contributors
+ShortDescription: Desktop wallpaper manager with gentle, game-safe posture breaks.
+Description: >-
+  Back Pain't is a lightweight cross-platform desktop and lock screen wallpaper
+  manager built with Rust and GPUI. It supports five zero-key online wallpaper
+  sources (Bing Daily 4K, Wallhaven, NASA Image Library, Wikimedia Commons, and
+  Picsum), optional Unsplash BYOK, local folders, Windows desktop context menu
+  integration, dynamic time-of-day filters, and fullscreen-safe posture break
+  reminders.
+Moniker: backpaint
+Tags:
+  - wallpaper
+  - desktop
+  - background
+  - posture
+  - ergonomics
+  - reminder
+  - rust
+ReleaseNotesUrl: https://github.com/Tiendat99/BackPaint/releases/tag/v1.2.1
+Installers:
+  - Architecture: x64
+    InstallerType: zip
+    NestedInstallerType: portable
+    NestedInstallerFiles:
+      - RelativeFilePath: BackPaint.exe
+        PortableCommandAlias: BackPaint
+    InstallerUrl: https://github.com/Tiendat99/BackPaint/releases/download/v1.2.1/BackPaint-win64.zip
+    InstallerSha256: 0FA444E02F9C089BD5128A3FDFE7D93DE5F19908000073CA4CE6250D88D54C41
+    UpgradeBehavior: uninstallPrevious
+ManifestType: singleton
+ManifestVersion: 1.9.0

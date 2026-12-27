@@ -1,4 +1,5 @@
 use crate::logger;
+use crate::secrets;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
@@ -53,6 +54,7 @@ impl WallpaperSource {
         }
     }
 
+    #[cfg(test)]
     pub fn all() -> &'static [WallpaperSource] {
         &[
             Self::Picsum,
@@ -150,6 +152,7 @@ pub struct AppConfig {
     pub overlay_show_reminder: bool,
     pub reminder_enabled: bool,
     pub reminder_interval_minutes: u32,
+    pub dark_mode: Option<bool>,
 }
 
 impl Default for AppConfig {
@@ -199,6 +202,7 @@ impl Default for AppConfig {
             overlay_show_reminder: true,
             reminder_enabled: true,
             reminder_interval_minutes: 45,
+            dark_mode: None,
         }
     }
 }
@@ -233,6 +237,12 @@ impl AppConfig {
         if self.interval_minutes < 0 {
             self.interval_minutes = 0;
         }
+        // Keep legacy `internal_interval_minutes` synchronized with single source of truth `interval_minutes`.
+        if self.interval_minutes == 0 && self.internal_interval_minutes > 0 {
+            self.interval_minutes = self.internal_interval_minutes.min(10_080) as i32;
+        } else {
+            self.internal_interval_minutes = self.interval_minutes.max(0) as u32;
+        }
         self.logon_delay_seconds = self.logon_delay_seconds.clamp(0, 600);
         if self.menu_label.trim().is_empty() {
             self.menu_label = APP_DISPLAY_NAME.to_string();
@@ -252,7 +262,7 @@ impl AppConfig {
         self.effects.normalize();
     }
 
-    pub fn load() -> Self {
+    fn load_from_disk() -> Self {
         let path = logger::config_path();
         if path.exists() {
             match fs::read_to_string(&path) {
@@ -276,12 +286,127 @@ impl AppConfig {
         Self::default()
     }
 
+    /// Populates empty API key fields from the provided secret store.
+    /// Returns a flag array aligned with `secrets::MANAGED_KEYS` marking keys found in the store.
+    pub fn hydrate_secrets_with(&mut self, store: &dyn secrets::SecretStore) -> [bool; 3] {
+        let mut found = [false; 3];
+        let slots = [
+            (secrets::KEY_WALLHAVEN, &mut self.wallhaven_api_key),
+            (secrets::KEY_NASA, &mut self.nasa_api_key),
+            (secrets::KEY_UNSPLASH, &mut self.unsplash_api_key),
+        ];
+        for (idx, (key, field)) in slots.into_iter().enumerate() {
+            if field.trim().is_empty() {
+                match store.get(key) {
+                    Ok(Some(val)) if !val.trim().is_empty() => {
+                        *field = val;
+                        found[idx] = true;
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        logger::warn(&format!("Failed to read {key} from OS keyring: {e}"));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    /// Writes non-empty API keys to the provided secret store and clears them from the returned
+    /// disk copy so plaintext secrets are not persisted in `config.json`.
+    /// Empty keys whose corresponding `delete_if_empty` entry is `true` are deleted from the store.
+    /// Returns `(disk_copy, stored_after_op, all_keyring_writes_succeeded)`.
+    pub fn persist_secrets_and_redact_with(
+        &self,
+        store: &dyn secrets::SecretStore,
+        delete_if_empty: &[bool; 3],
+    ) -> (AppConfig, [bool; 3], bool) {
+        let mut disk_copy = self.clone();
+        disk_copy.normalize();
+        let mut all_ok = true;
+        let mut stored_state = *delete_if_empty;
+        let mut first_err: Option<String> = None;
+
+        let slots = [
+            (secrets::KEY_WALLHAVEN, &mut disk_copy.wallhaven_api_key),
+            (secrets::KEY_NASA, &mut disk_copy.nasa_api_key),
+            (secrets::KEY_UNSPLASH, &mut disk_copy.unsplash_api_key),
+        ];
+        for (idx, (key, field)) in slots.into_iter().enumerate() {
+            let trimmed = field.trim();
+            if trimmed.is_empty() {
+                if delete_if_empty[idx] {
+                    match store.delete(key) {
+                        Ok(()) => stored_state[idx] = false,
+                        Err(e) => {
+                            logger::warn(&format!("Failed to delete {key} from OS keyring: {e}"));
+                        }
+                    }
+                }
+                continue;
+            }
+            match store.set(key, trimmed) {
+                Ok(()) => {
+                    // Redact plaintext key from config.json now that OS keyring holds it.
+                    field.clear();
+                    stored_state[idx] = true;
+                }
+                Err(e) => {
+                    all_ok = false;
+                    if first_err.is_none() {
+                        first_err = Some(e.to_string());
+                    }
+                }
+            }
+        }
+
+        if let Some(reason) = first_err {
+            secrets::warn_fallback_once(&reason);
+        }
+        (disk_copy, stored_state, all_ok)
+    }
+
+    pub fn load() -> Self {
+        let mut cfg = Self::load_from_disk();
+        if !secrets::is_disabled() {
+            let found = cfg.hydrate_secrets_with(&secrets::OsSecretStore);
+            for (idx, key) in secrets::MANAGED_KEYS.iter().enumerate() {
+                if found[idx] {
+                    secrets::mark_known_stored(key, true);
+                }
+            }
+        }
+        cfg
+    }
+
     pub fn save(&self) -> io::Result<()> {
-        let mut copy = self.clone();
-        copy.normalize();
+        let copy = if secrets::is_disabled() {
+            let mut c = self.clone();
+            c.normalize();
+            c
+        } else {
+            let known = [
+                secrets::is_known_stored(secrets::KEY_WALLHAVEN),
+                secrets::is_known_stored(secrets::KEY_NASA),
+                secrets::is_known_stored(secrets::KEY_UNSPLASH),
+            ];
+            let (disk_copy, updated_known, _all_ok) =
+                self.persist_secrets_and_redact_with(&secrets::OsSecretStore, &known);
+            for (idx, key) in secrets::MANAGED_KEYS.iter().enumerate() {
+                secrets::mark_known_stored(key, updated_known[idx]);
+            }
+            disk_copy
+        };
         let json = serde_json::to_string_pretty(&copy)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        atomic_write_bytes(&logger::config_path(), json.as_bytes())
+        let path = logger::config_path();
+        atomic_write_bytes(&path, json.as_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+        }
+        Ok(())
     }
 }
 
@@ -399,5 +524,145 @@ mod tests {
         assert_eq!(parse_resolution("3840 X 2160"), Some((3840, 2160)));
         assert_eq!(parse_resolution("100x100"), None);
         assert_eq!(parse_resolution("abc"), None);
+    }
+
+    #[test]
+    fn syncs_legacy_and_primary_interval_fields() {
+        let mut cfg = AppConfig {
+            interval_minutes: 0,
+            internal_interval_minutes: 60,
+            dark_mode: Some(false),
+            ..Default::default()
+        };
+        cfg.normalize();
+        assert_eq!(cfg.interval_minutes, 60);
+        assert_eq!(cfg.internal_interval_minutes, 60);
+        assert_eq!(cfg.dark_mode, Some(false));
+
+        cfg.interval_minutes = 120;
+        cfg.normalize();
+        assert_eq!(cfg.internal_interval_minutes, 120);
+    }
+
+    struct MockSecretStore {
+        entries: std::cell::RefCell<HashMap<String, String>>,
+        fail_writes: bool,
+    }
+
+    impl MockSecretStore {
+        fn new() -> Self {
+            Self {
+                entries: std::cell::RefCell::new(HashMap::new()),
+                fail_writes: false,
+            }
+        }
+
+        fn failing() -> Self {
+            Self {
+                entries: std::cell::RefCell::new(HashMap::new()),
+                fail_writes: true,
+            }
+        }
+    }
+
+    impl secrets::SecretStore for MockSecretStore {
+        fn get(&self, key: &str) -> io::Result<Option<String>> {
+            Ok(self.entries.borrow().get(key).cloned())
+        }
+
+        fn set(&self, key: &str, value: &str) -> io::Result<()> {
+            if self.fail_writes {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotConnected,
+                    "mock keyring unavailable",
+                ));
+            }
+            self.entries
+                .borrow_mut()
+                .insert(key.to_string(), value.to_string());
+            Ok(())
+        }
+
+        fn delete(&self, key: &str) -> io::Result<()> {
+            self.entries.borrow_mut().remove(key);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn redacts_api_keys_to_keyring_and_hydrates_on_load() {
+        let store = MockSecretStore::new();
+        let cfg = AppConfig {
+            wallhaven_api_key: "wh_secret_123".into(),
+            nasa_api_key: "nasa_secret_456".into(),
+            unsplash_api_key: "un_secret_789".into(),
+            ..Default::default()
+        };
+
+        let (disk_copy, stored, all_ok) =
+            cfg.persist_secrets_and_redact_with(&store, &[false; 3]);
+        assert!(all_ok);
+        assert_eq!(stored, [true, true, true]);
+        assert!(disk_copy.wallhaven_api_key.is_empty());
+        assert!(disk_copy.nasa_api_key.is_empty());
+        assert!(disk_copy.unsplash_api_key.is_empty());
+
+        let json = serde_json::to_string(&disk_copy).unwrap();
+        assert!(!json.contains("wh_secret_123"));
+        assert!(!json.contains("nasa_secret_456"));
+        assert!(!json.contains("un_secret_789"));
+
+        let mut reloaded: AppConfig = serde_json::from_str(&json).unwrap();
+        let found = reloaded.hydrate_secrets_with(&store);
+        assert_eq!(found, [true, true, true]);
+        assert_eq!(reloaded.wallhaven_api_key, "wh_secret_123");
+        assert_eq!(reloaded.nasa_api_key, "nasa_secret_456");
+        assert_eq!(reloaded.unsplash_api_key, "un_secret_789");
+    }
+
+    #[test]
+    fn keeps_existing_plaintext_key_if_keyring_unavailable_and_does_not_overwrite_non_empty() {
+        let failing = MockSecretStore::failing();
+        let cfg = AppConfig {
+            wallhaven_api_key: "wh_fallback".into(),
+            ..Default::default()
+        };
+        let (disk_copy, stored, all_ok) =
+            cfg.persist_secrets_and_redact_with(&failing, &[false; 3]);
+        assert!(!all_ok);
+        assert_eq!(stored, [false, false, false]);
+        assert_eq!(disk_copy.wallhaven_api_key, "wh_fallback");
+
+        let store = MockSecretStore::new();
+        store
+            .entries
+            .borrow_mut()
+            .insert(secrets::KEY_WALLHAVEN.into(), "from_keyring".into());
+        let mut with_existing = AppConfig {
+            wallhaven_api_key: "from_disk".into(),
+            ..Default::default()
+        };
+        let found = with_existing.hydrate_secrets_with(&store);
+        assert_eq!(found, [false, false, false]);
+        assert_eq!(with_existing.wallhaven_api_key, "from_disk");
+    }
+
+    #[test]
+    fn deletes_cleared_key_from_keyring_when_previously_stored() {
+        let store = MockSecretStore::new();
+        store
+            .entries
+            .borrow_mut()
+            .insert(secrets::KEY_NASA.into(), "old_nasa".into());
+
+        let cleared = AppConfig {
+            nasa_api_key: String::new(),
+            ..Default::default()
+        };
+        let (_disk, stored, all_ok) =
+            cleared.persist_secrets_and_redact_with(&store, &[false, true, false]);
+        assert!(all_ok);
+        assert_eq!(stored, [false, false, false]);
+        assert!(store.entries.borrow().get(secrets::KEY_NASA).is_none());
     }
 }

@@ -1,7 +1,8 @@
 use crate::i18n::Strings;
-use crate::ui::app::{BackPaintApp, ExploreSource};
+use crate::ui::app::{BackPaintApp, ExploreSource, NavPage};
 use crate::ui::components::{
-    RADIUS_CARD, brand_app_bg, brand_border, brand_card_bg, card, chip_pill, page_header,
+    RADIUS_CARD, brand_amber, brand_app_bg, brand_border, brand_card_bg, card, chip_pill,
+    page_header,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::Button;
@@ -26,6 +27,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
         active_src,
         ExploreSource::Wallhaven | ExploreSource::Wikimedia | ExploreSource::Unsplash
     );
+    let unsplash_missing_key =
+        active_src == ExploreSource::Unsplash && app.cfg.unsplash_api_key.trim().is_empty();
 
     v_flex()
         .size_full()
@@ -54,6 +57,34 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     )
                 })),
         )
+        .when(unsplash_missing_key, |el| {
+            el.child(
+                card(dark).child(
+                    h_flex()
+                        .justify_between()
+                        .items_center()
+                        .flex_wrap()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(200.))
+                                .text_xs()
+                                .text_color(brand_amber())
+                                .child(s.keys_hint),
+                        )
+                        .child(
+                            Button::new("explore_open_adv")
+                                .outline()
+                                .small()
+                                .label(s.nav_advanced)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.navigate(NavPage::Advanced, cx);
+                                })),
+                        ),
+                ),
+            )
+        })
         .child(
             h_flex()
                 .gap_2()

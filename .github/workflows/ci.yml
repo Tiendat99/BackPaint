@@ -85,3 +85,32 @@ jobs:
 
       - name: Unit tests
         run: cargo test
+
+  validate-manifests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Validate workflow YAML & packaging manifests
+        run: |
+          set -euo pipefail
+          ruby -ryaml -e '
+            files = Dir[".github/workflows/*.yml", ".github/workflows/*.yaml", "packaging/**/*.yml", "packaging/**/*.yaml"]
+            abort("No YAML files found") if files.empty?
+            files.sort.each do |f|
+              YAML.safe_load(File.read(f), aliases: true)
+              puts "YAML OK: #{f}"
+            end
+          '
+          python3 -c '
+          import plistlib
+          with open("packaging/macos/Info.plist", "rb") as f:
+              data = plistlib.load(f)
+          assert data["CFBundleIdentifier"] == "com.backpaint.app", data["CFBundleIdentifier"]
+          print("PLIST OK: packaging/macos/Info.plist")
+          '
+          ruby -c packaging/homebrew/back-paint.rb
+          if command -v desktop-file-validate >/dev/null 2>&1; then
+            desktop-file-validate packaging/linux/backpaint.desktop
+          fi

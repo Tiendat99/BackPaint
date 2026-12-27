@@ -42,6 +42,11 @@ struct StatusPayload {
     task_disallow_on_batteries: bool,
 }
 
+#[cfg(target_os = "windows")]
+const LINE_ENDING: &[u8] = b"\r\n";
+#[cfg(not(target_os = "windows"))]
+const LINE_ENDING: &[u8] = b"\n";
+
 fn write_stdout_line(text: &str) {
     #[cfg(target_os = "windows")]
     unsafe {
@@ -55,7 +60,7 @@ fn write_stdout_line(text: &str) {
     }
     let mut out = std::io::stdout();
     let _ = out.write_all(text.as_bytes());
-    let _ = out.write_all(b"\r\n");
+    let _ = out.write_all(LINE_ENDING);
     let _ = out.flush();
 }
 
@@ -87,7 +92,7 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
         }
         "--forward" | "/forward" => {
             let mut cfg = AppConfig::load();
-            let res = engine::apply_forward(&mut cfg);
+            let res = engine::apply_forward(&mut cfg, force);
             if !res.success {
                 write_stdout_line(&res.message);
             }
@@ -129,7 +134,7 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
         }
         "--apply" | "/apply" => {
             let Some(path_str) = args.get(1) else {
-                write_stdout_line("Thiếu đường dẫn ảnh cho --apply <đường-dẫn>");
+                write_stdout_line("Missing image path for --apply <file>");
                 return Some(1);
             };
             let cfg = AppConfig::load();
@@ -190,18 +195,18 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
             let cfg = AppConfig::load();
             match integration::install_menu_hkcu(&cfg.menu_label) {
                 Ok(()) => {
-                    write_stdout_line("Đã thêm BackPaint vào menu chuột phải màn hình nền.");
+                    write_stdout_line("Installed BackPaint desktop menu entry.");
                     Some(0)
                 }
                 Err(e) => {
-                    write_stdout_line(&format!("Không thể thêm menu: {e}"));
+                    write_stdout_line(&format!("Failed to install menu: {e}"));
                     Some(1)
                 }
             }
         }
         "--remove-menu" => {
             let _ = integration::remove_menu_hkcu();
-            write_stdout_line("Đã gỡ BackPaint khỏi menu chuột phải màn hình nền.");
+            write_stdout_line("Removed BackPaint desktop menu entry.");
             Some(0)
         }
         "--cleanup-legacy" => {
@@ -217,20 +222,20 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
                 Some(0)
             }
             Err(e) => {
-                write_stdout_line(&format!("Lỗi kiểm tra cập nhật: {e}"));
+                write_stdout_line(&format!("Update check failed: {e}"));
                 Some(1)
             }
         },
         "--update" => match crate::updater::check_for_update() {
             Ok(res) if !res.has_update => {
                 write_stdout_line(&format!(
-                    "{APP_NAME} đang ở phiên bản mới nhất (v{APP_VERSION})."
+                    "{APP_NAME} is already up to date (v{APP_VERSION})."
                 ));
                 Some(0)
             }
             Ok(res) => {
                 let Some(info) = res.update else {
-                    write_stdout_line("Không tìm thấy thông tin bản cập nhật.");
+                    write_stdout_line("No update metadata found.");
                     return Some(1);
                 };
                 let target_exe = integration::exe_path();
@@ -239,45 +244,78 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
                 {
                     Ok(()) => {
                         write_stdout_line(&format!(
-                            "Đã cập nhật {APP_NAME} lên v{}. Hãy mở lại ứng dụng.",
+                            "Updated {APP_NAME} to v{}. Please reopen the app.",
                             info.version
                         ));
                         Some(0)
                     }
                     Err(e) => {
-                        write_stdout_line(&format!("Cập nhật thất bại: {e}"));
+                        write_stdout_line(&format!("Update failed: {e}"));
                         Some(1)
                     }
                 }
             }
             Err(e) => {
-                write_stdout_line(&format!("Lỗi kiểm tra cập nhật: {e}"));
+                write_stdout_line(&format!("Update check failed: {e}"));
                 Some(1)
             }
         },
         "--help" | "-h" | "/?" => {
-            let help = format!(
-                "{APP_NAME} (Back Pain't) v{APP_VERSION}\r\n\
-                 \r\n\
-                 (no args)            : Open Back Pain't UI\r\n\
-                 --next / --silent    : Change wallpaper (respects smart pause)\r\n\
-                 --next --force       : Change wallpaper immediately\r\n\
-                 --prev               : Previous wallpaper in history\r\n\
-                 --forward            : Next wallpaper in history\r\n\
-                 --favorite           : Save current wallpaper to Favorites\r\n\
-                 --toggle-icons       : Toggle desktop icons visibility\r\n\
-                 --remind             : Trigger a non-intrusive Back Pain't reminder\r\n\
-                 --apply <file>       : Apply a local image file\r\n\
-                 --status             : Print status JSON\r\n\
-                 --check-update       : Check GitHub Releases (JSON)\r\n\
-                 --update             : Self-update from GitHub Releases\r\n\
-                 --cleanup-legacy     : Remove legacy menus & tasks (JSON)\r\n\
-                 --install-menu       : Install desktop right-click submenu\r\n\
-                 --remove-menu        : Remove desktop right-click submenu"
-            );
-            write_stdout_line(&help);
+            write_stdout_line(&format_help());
             Some(0)
         }
-        _ => None,
+        unknown => {
+            write_stdout_line(&format!(
+                "Unknown argument: {unknown}\nRun with --help for usage."
+            ));
+            Some(2)
+        }
+    }
+}
+
+fn format_help() -> String {
+    let sep = if cfg!(target_os = "windows") { "\r\n" } else { "\n" };
+    [
+        format!("{APP_NAME} (Back Pain't) v{APP_VERSION}"),
+        String::new(),
+        "(no args)            : Open Back Pain't UI".to_string(),
+        "--next / --silent    : Change wallpaper (respects smart pause)".to_string(),
+        "--next --force       : Change wallpaper immediately".to_string(),
+        "--prev               : Previous wallpaper in history".to_string(),
+        "--forward            : Next wallpaper in history (fetches new if at end)".to_string(),
+        "--forward --force    : Next wallpaper (ignores smart pause if fetching)".to_string(),
+        "--favorite           : Save current wallpaper to Favorites".to_string(),
+        "--toggle-icons       : Toggle desktop icons visibility".to_string(),
+        "--remind             : Trigger a non-intrusive Back Pain't reminder".to_string(),
+        "--apply <file>       : Apply a local image file".to_string(),
+        "--status             : Print status JSON".to_string(),
+        "--check-update       : Check GitHub Releases (JSON)".to_string(),
+        "--update             : Self-update from GitHub Releases".to_string(),
+        "--cleanup-legacy     : Remove legacy menus & tasks (JSON)".to_string(),
+        "--install-menu       : Install desktop right-click submenu / .desktop entry".to_string(),
+        "--remove-menu        : Remove desktop right-click submenu / .desktop entry".to_string(),
+    ]
+    .join(sep)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unknown_flag_returns_exit_code_2() {
+        let args = vec!["--not-a-real-flag".to_string()];
+        assert_eq!(handle_args(&args), Some(2));
+    }
+
+    #[test]
+    fn empty_args_launches_gui() {
+        assert_eq!(handle_args(&[]), None);
+    }
+
+    #[test]
+    fn help_flag_succeeds() {
+        let args = vec!["--help".to_string()];
+        assert_eq!(handle_args(&args), Some(0));
     }
 }

@@ -45,7 +45,7 @@ pub fn try_set_lock_screen(image_path: &Path) -> Option<String> {
     }
 }
 
-/// On Linux GNOME desktops, sync the screensaver/lock screen wallpaper via gsettings.
+/// On Linux GNOME/Cinnamon desktops, sync the screensaver/lock screen wallpaper via gsettings.
 #[cfg(target_os = "linux")]
 pub fn try_set_lock_screen(image_path: &Path) -> Option<String> {
     if logger::should_skip_os() {
@@ -53,21 +53,29 @@ pub fn try_set_lock_screen(image_path: &Path) -> Option<String> {
     }
     let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
     let uri = crate::os::platform::path_to_file_uri(&abs);
+    let de = std::env::var("XDG_CURRENT_DESKTOP")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let schema = if de.contains("cinnamon") {
+        "org.cinnamon.desktop.screensaver"
+    } else {
+        "org.gnome.desktop.screensaver"
+    };
     match std::process::Command::new("gsettings")
-        .args(["set", "org.gnome.desktop.screensaver", "picture-uri", &uri])
+        .args(["set", schema, "picture-uri", &uri])
         .output()
     {
         Ok(o) if o.status.success() => None,
         Ok(o) => Some(format!(
-            "Lock Screen error (gsettings): {}",
+            "Lock Screen error ({schema}): {}",
             String::from_utf8_lossy(&o.stderr).trim()
         )),
-        Err(e) => Some(format!("Lock Screen error (gsettings): {e}")),
+        Err(e) => Some(format!("Lock Screen error ({schema}): {e}")),
     }
 }
 
-/// macOS login screen requires privileged system overrides; no-op cleanly.
+/// macOS login screen requires privileged system overrides; report honestly instead of silent no-op.
 #[cfg(target_os = "macos")]
 pub fn try_set_lock_screen(_image_path: &Path) -> Option<String> {
-    None
+    Some("macOS lock screen cannot be changed without system privileges.".to_string())
 }

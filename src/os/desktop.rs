@@ -59,6 +59,18 @@ pub fn primary_screen_size() -> (u32, u32) {
 }
 
 #[cfg(target_os = "windows")]
+struct ComGuard(bool);
+
+#[cfg(target_os = "windows")]
+impl Drop for ComGuard {
+    fn drop(&mut self) {
+        if self.0 {
+            unsafe { windows::Win32::System::Com::CoUninitialize() };
+        }
+    }
+}
+
+#[cfg(target_os = "windows")]
 pub fn list_monitors() -> Vec<MonitorInfo> {
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -67,7 +79,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
 
     let mut out = Vec::new();
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
         let Ok(dw): Result<IDesktopWallpaper, _> =
             CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)
         else {
@@ -165,7 +177,7 @@ fn try_com_set_wallpaper(monitor_id: Option<&str>, path: &str, fit_style: &str) 
     };
 
     unsafe {
-        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let _com = ComGuard(CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok());
         let dw: IDesktopWallpaper = CoCreateInstance(&DesktopWallpaper, None, CLSCTX_ALL)
             .map_err(|e| anyhow!("IDesktopWallpaper init failed: {e}"))?;
         let _ = dw.SetPosition(pos);
@@ -270,6 +282,54 @@ pub fn primary_screen_size() -> (u32, u32) {
 
 #[cfg(target_os = "macos")]
 pub fn list_monitors() -> Vec<MonitorInfo> {
+    if let Ok(out) = std::process::Command::new("system_profiler")
+        .args(["SPDisplaysDataType", "-json"])
+        .output()
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && let Some(gpus) = val.get("SPDisplaysDataType").and_then(|v| v.as_array())
+    {
+        let mut monitors = Vec::new();
+        let mut cur_x = 0i32;
+        for gpu in gpus {
+            let Some(ndrv) = gpu.get("spdisplays_ndrvs").and_then(|v| v.as_array()) else {
+                continue;
+            };
+            for disp in ndrv {
+                let res_str = disp
+                    .get("_spdisplays_resolution")
+                    .or_else(|| disp.get("spdisplays_resolution"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let dims: Vec<i32> = res_str
+                    .split(|c: char| !c.is_ascii_digit())
+                    .filter(|s| !s.is_empty())
+                    .filter_map(|s| s.parse().ok())
+                    .collect();
+                if dims.len() >= 2 && dims[0] >= 640 && dims[1] >= 480 {
+                    let is_main = disp
+                        .get("spdisplays_main")
+                        .and_then(|v| v.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case("spdisplays_yes"));
+                    let idx = monitors.len();
+                    monitors.push(MonitorInfo {
+                        id: format!("desktop_{}", idx + 1),
+                        index: idx,
+                        x: cur_x,
+                        y: 0,
+                        width: dims[0],
+                        height: dims[1],
+                        is_primary: is_main || idx == 0,
+                    });
+                    cur_x += dims[0];
+                }
+            }
+        }
+        if !monitors.is_empty() {
+            return monitors;
+        }
+    }
+
     let (w, h) = primary_screen_size();
     let out = std::process::Command::new("osascript")
         .args(["-e", "tell application \"System Events\" to get count of desktops"])
@@ -362,35 +422,12 @@ pub fn set_wallpaper_monitor(monitor_id: &str, image_path: &Path, fit_style: &st
 
 #[cfg(target_os = "linux")]
 pub fn primary_screen_size() -> (u32, u32) {
-    if let Ok(out) = std::process::Command::new("xrandr")
-        .args(["--current"])
-        .output()
-        && out.status.success()
+    let mons = list_monitors();
+    if let Some(m) = mons.iter().find(|m| m.is_primary).or_else(|| mons.first())
+        && m.width >= 640
+        && m.height >= 480
     {
-        let txt = String::from_utf8_lossy(&out.stdout);
-        let mut fallback: Option<(u32, u32)> = None;
-        for line in txt.lines() {
-            if line.contains(" connected") {
-                for tok in line.split_whitespace() {
-                    if let Some((dim, _)) = tok.split_once('+')
-                        && let Some((ws, hs)) = dim.split_once('x')
-                        && let (Ok(w), Ok(h)) = (ws.parse::<u32>(), hs.parse::<u32>())
-                        && w >= 640
-                        && h >= 480
-                    {
-                        if line.contains("primary") {
-                            return (w, h);
-                        }
-                        if fallback.is_none() {
-                            fallback = Some((w, h));
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(res) = fallback {
-            return res;
-        }
+        return (m.width as u32, m.height as u32);
     }
     (1920, 1080)
 }
@@ -398,6 +435,42 @@ pub fn primary_screen_size() -> (u32, u32) {
 #[cfg(target_os = "linux")]
 pub fn list_monitors() -> Vec<MonitorInfo> {
     let mut out = Vec::new();
+
+    // Hyprland (Wayland)
+    if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
+        && let Ok(cmd) = std::process::Command::new("hyprctl")
+            .args(["monitors", "-j"])
+            .output()
+        && cmd.status.success()
+        && let Ok(arr) = serde_json::from_slice::<Vec<serde_json::Value>>(&cmd.stdout)
+    {
+        for (idx, m) in arr.iter().enumerate() {
+            let id = m
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("primary")
+                .to_string();
+            let w = m.get("width").and_then(|v| v.as_i64()).unwrap_or(1920) as i32;
+            let h = m.get("height").and_then(|v| v.as_i64()).unwrap_or(1080) as i32;
+            let x = m.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let y = m.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32;
+            let focused = m.get("focused").and_then(|v| v.as_bool()).unwrap_or(idx == 0);
+            out.push(MonitorInfo {
+                id,
+                index: idx,
+                x,
+                y,
+                width: w.max(1),
+                height: h.max(1),
+                is_primary: focused || idx == 0,
+            });
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // X11 / XWayland via xrandr
     if let Ok(cmd) = std::process::Command::new("xrandr")
         .args(["--listmonitors"])
         .output()
@@ -434,8 +507,7 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
         }
     }
     if out.is_empty() {
-        let (w, h) = primary_screen_size();
-        out.push(default_primary_monitor(w, h));
+        out.push(default_primary_monitor(1920, 1080));
     }
     out
 }
@@ -461,12 +533,12 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
         _ => "zoom",
     };
 
-    // 1. GNOME / Ubuntu / Pop!_OS / Cinnamon / Budgie
+    // 1. GNOME / Ubuntu / Pop!_OS / Budgie
     if desktop_env.contains("gnome") || desktop_env.contains("unity") || desktop_env.contains("budgie") {
-        let ok1 = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]);
-        let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
+        let ok_light = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]);
+        let ok_dark = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
         let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-options", gnome_opt]);
-        if ok1 {
+        if ok_light || ok_dark {
             return Ok(());
         }
     }
@@ -519,7 +591,7 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
         }
     }
 
-    // 5. Wayland compositors (swww / hyprctl)
+    // 5. Wayland compositors (swww / hyprpaper)
     if run_ok("swww", &["img", &path_str]) {
         return Ok(());
     }
@@ -537,8 +609,9 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
     }
 
     // 7. Last resort: try gsettings even when XDG_CURRENT_DESKTOP is unset
-    if run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]) {
-        let _ = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
+    let ok_light = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri", &uri]);
+    let ok_dark = run_ok("gsettings", &["set", "org.gnome.desktop.background", "picture-uri-dark", &uri]);
+    if ok_light || ok_dark {
         return Ok(());
     }
 
@@ -548,7 +621,31 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn set_wallpaper_monitor(_monitor_id: &str, image_path: &Path, fit_style: &str) -> Result<()> {
+pub fn set_wallpaper_monitor(monitor_id: &str, image_path: &Path, fit_style: &str) -> Result<()> {
+    if logger::should_skip_os() {
+        return Ok(());
+    }
+    let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
+    let path_str = abs.to_string_lossy().to_string();
+
+    if !monitor_id.trim().is_empty() && monitor_id != "primary" {
+        // swww supports per-output wallpapers natively on Wayland.
+        if run_ok("swww", &["img", "-o", monitor_id, &path_str]) {
+            return Ok(());
+        }
+        // Hyprpaper IPC per-output wallpaper.
+        if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok() {
+            let _ = run_ok("hyprctl", &["hyprpaper", "preload", &path_str]);
+            let spec = format!("{monitor_id},{path_str}");
+            if run_ok("hyprctl", &["hyprpaper", "wallpaper", &spec]) {
+                return Ok(());
+            }
+        }
+        logger::warn(&format!(
+            "Per-monitor wallpaper is not supported by the active Linux desktop backend for output '{monitor_id}'; falling back to setting all displays."
+        ));
+    }
+
     set_wallpaper_all(image_path, fit_style)
 }
 

@@ -2,10 +2,11 @@ use chrono::Local;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, OnceLock};
 
 const MAX_LOG_BYTES: u64 = 512 * 1024;
 static LOG_LOCK: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
+static MIGRATION_DONE: OnceLock<()> = OnceLock::new();
 
 pub fn ensure_dir(path: &Path) -> PathBuf {
     let _ = fs::create_dir_all(path);
@@ -21,13 +22,15 @@ pub fn app_data_dir() -> PathBuf {
     }
     let base = dirs::config_dir().unwrap_or_else(|| PathBuf::from("."));
     let backpaint_dir = base.join("BackPaint");
-    let prev_wallcraft_dir = base.join("Wallcraft");
-    let legacy_dir = base.join("WallpaperChanger");
-    if prev_wallcraft_dir.exists() {
-        migrate_legacy_data_once(&prev_wallcraft_dir, &backpaint_dir);
-    } else {
-        migrate_legacy_data_once(&legacy_dir, &backpaint_dir);
-    }
+    MIGRATION_DONE.get_or_init(|| {
+        let prev_wallcraft_dir = base.join("Wallcraft");
+        let legacy_dir = base.join("WallpaperChanger");
+        if prev_wallcraft_dir.exists() {
+            migrate_legacy_data_once(&prev_wallcraft_dir, &backpaint_dir);
+        } else {
+            migrate_legacy_data_once(&legacy_dir, &backpaint_dir);
+        }
+    });
     ensure_dir(&backpaint_dir)
 }
 
@@ -149,7 +152,8 @@ pub fn log(level: &str, message: &str) {
     }
 
     let now = Local::now().format("%Y-%m-%d %H:%M:%S");
-    let line = format!("[{now}] [{level}] {message}\r\n");
+    let eol = if cfg!(target_os = "windows") { "\r\n" } else { "\n" };
+    let line = format!("[{now}] [{level}] {message}{eol}");
     if let Ok(mut file) = OpenOptions::new().create(true).append(true).open(&path) {
         let _ = file.write_all(line.as_bytes());
     }

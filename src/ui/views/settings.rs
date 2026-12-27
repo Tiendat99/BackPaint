@@ -148,7 +148,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .label(s.reminders_enable)
                                         .on_change(cx.listener(|this, &v, _, cx| {
                                             this.cfg.reminder_enabled = v;
-                                            let _ = this.cfg.save();
+                                            this.persist_cfg(cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -167,12 +167,20 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 cx,
                                 cx.listener(move |this, _, _, cx| {
                                     this.cfg.reminder_interval_minutes = mins;
-                                    let _ = this.cfg.save();
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 }),
                             )
                         })),
-                ),
+                )
+                .when(app.cfg.reminder_enabled && !app.cfg.close_to_tray, |el| {
+                    el.child(
+                        div()
+                            .text_xs()
+                            .text_color(brand_amber())
+                            .child(s.reminder_tray_note.replace("{close_to_tray}", s.close_to_tray)),
+                    )
+                }),
         )
         // Desktop Tweaks
         .child(
@@ -204,7 +212,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.time_of_day_filter)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.time_of_day_filter = v;
-                                    let _ = this.cfg.save();
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -214,7 +222,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.overlay_enabled)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.overlay_enabled = v;
-                                    let _ = this.cfg.save();
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -229,35 +237,35 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                             .border_t_1()
                             .border_color(brand_border(dark))
                             .child(
-                                Switch::new("sw_ov_clock")
-                                    .checked(app.cfg.overlay_show_clock)
-                                    .label(s.overlay_clock)
-                                    .on_change(cx.listener(|this, &v, _, cx| {
-                                        this.cfg.overlay_show_clock = v;
-                                        let _ = this.cfg.save();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Switch::new("sw_ov_date")
-                                    .checked(app.cfg.overlay_show_date)
-                                    .label(s.overlay_date)
-                                    .on_change(cx.listener(|this, &v, _, cx| {
-                                        this.cfg.overlay_show_date = v;
-                                        let _ = this.cfg.save();
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Switch::new("sw_ov_rem")
-                                    .checked(app.cfg.overlay_show_reminder)
-                                    .label(s.overlay_reminder)
-                                    .on_change(cx.listener(|this, &v, _, cx| {
-                                        this.cfg.overlay_show_reminder = v;
-                                        let _ = this.cfg.save();
-                                        cx.notify();
-                                    })),
-                            ),
+                            Switch::new("sw_ov_clock")
+                                .checked(app.cfg.overlay_show_clock)
+                                .label(format!("{} {}", s.overlay_clock, s.overlay_clock_snapshot))
+                                .on_change(cx.listener(|this, &v, _, cx| {
+                                    this.cfg.overlay_show_clock = v;
+                                    this.persist_cfg(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Switch::new("sw_ov_date")
+                                .checked(app.cfg.overlay_show_date)
+                                .label(s.overlay_date)
+                                .on_change(cx.listener(|this, &v, _, cx| {
+                                    this.cfg.overlay_show_date = v;
+                                    this.persist_cfg(cx);
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Switch::new("sw_ov_rem")
+                                .checked(app.cfg.overlay_show_reminder)
+                                .label(s.overlay_reminder)
+                                .on_change(cx.listener(|this, &v, _, cx| {
+                                    this.cfg.overlay_show_reminder = v;
+                                    this.persist_cfg(cx);
+                                    cx.notify();
+                                })),
+                        ),
                     )
                 }),
         )
@@ -295,6 +303,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         this.local_folder_input.update(cx, |st, cx| {
                                             st.set_value(p, window, cx);
                                         });
+                                        this.persist_cfg(cx);
                                         cx.notify();
                                     }
                                 })),
@@ -322,6 +331,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.local_random)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.local_random = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -331,6 +341,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.local_recursive)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.local_recursive = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -340,6 +351,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.fallback_local)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.fallback_to_local = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -363,6 +375,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 cx,
                                 cx.listener(move |this, _, _, cx| {
                                     this.cfg.fit_style = fit.to_string();
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 }),
                             )
@@ -379,6 +392,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.set_lock_screen)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.set_lock_screen = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -388,6 +402,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.sync_accent)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.sync_accent_color = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -397,6 +412,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.auto_theme)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.auto_theme_from_image = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -425,6 +441,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 cx.listener(move |this, _, _, cx| {
                                     this.cfg.interval_minutes = mins;
                                     this.cfg.internal_interval_minutes = mins.max(0) as u32;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 }),
                             )
@@ -441,6 +458,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.pause_battery)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.pause_on_battery_low = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         )
@@ -450,6 +468,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.pause_fullscreen)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.pause_on_fullscreen = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         ),
@@ -469,6 +488,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .label(s.effects_toggle)
                                 .on_change(cx.listener(|this, &v, _, cx| {
                                     this.cfg.effects.enabled = v;
+                                    this.persist_cfg(cx);
                                     cx.notify();
                                 })),
                         ),

@@ -135,7 +135,34 @@ pub fn is_fullscreen_active() -> bool {
 
 #[cfg(target_os = "linux")]
 pub fn is_fullscreen_active() -> bool {
-    // Check _NET_WM_STATE_FULLSCREEN on the active X11 window via xprop when available.
+    // Hyprland (Wayland)
+    if std::env::var("HYPRLAND_INSTANCE_SIGNATURE").is_ok()
+        && let Ok(out) = std::process::Command::new("hyprctl")
+            .args(["activewindow", "-j"])
+            .output()
+        && out.status.success()
+        && let Ok(val) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && val
+            .get("fullscreen")
+            .and_then(|v| v.as_u64().or_else(|| v.as_bool().map(u64::from)))
+            .is_some_and(|fs| fs > 0)
+    {
+        return true;
+    }
+
+    // Sway (Wayland)
+    if std::env::var("SWAYSOCK").is_ok()
+        && let Ok(out) = std::process::Command::new("swaymsg")
+            .args(["-t", "get_tree"])
+            .output()
+        && out.status.success()
+        && let Ok(tree) = serde_json::from_slice::<serde_json::Value>(&out.stdout)
+        && sway_tree_has_focused_fullscreen(&tree)
+    {
+        return true;
+    }
+
+    // X11 fallback via _NET_WM_STATE_FULLSCREEN on the active window.
     let Ok(win_out) = std::process::Command::new("xprop")
         .args(["-root", "_NET_ACTIVE_WINDOW"])
         .output()
@@ -160,4 +187,48 @@ pub fn is_fullscreen_active() -> bool {
     };
     state_out.status.success()
         && String::from_utf8_lossy(&state_out.stdout).contains("_NET_WM_STATE_FULLSCREEN")
+}
+
+#[cfg(target_os = "linux")]
+fn sway_tree_has_focused_fullscreen(node: &serde_json::Value) -> bool {
+    let focused = node.get("focused").and_then(|v| v.as_bool()).unwrap_or(false);
+    let fs_mode = node
+        .get("fullscreen_mode")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0);
+    if focused && fs_mode > 0 {
+        return true;
+    }
+    for key in ["nodes", "floating_nodes"] {
+        if let Some(children) = node.get(key).and_then(|v| v.as_array())
+            && children.iter().any(sway_tree_has_focused_fullscreen)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_focused_fullscreen_in_sway_tree() {
+        let fs_tree = serde_json::json!({
+            "nodes": [
+                { "focused": false, "fullscreen_mode": 1 },
+                { "focused": true, "fullscreen_mode": 1 }
+            ]
+        });
+        assert!(sway_tree_has_focused_fullscreen(&fs_tree));
+
+        let non_fs_tree = serde_json::json!({
+            "nodes": [
+                { "focused": false, "fullscreen_mode": 1 },
+                { "focused": true, "fullscreen_mode": 0 }
+            ]
+        });
+        assert!(!sway_tree_has_focused_fullscreen(&non_fs_tree));
+    }
 }

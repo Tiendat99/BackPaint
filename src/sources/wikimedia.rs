@@ -73,7 +73,7 @@ pub fn fetch_random(query: &str, recent_keys: &HashSet<String>) -> Result<Fetche
     let resp: WikiResp = download_json_with_retry(&search_url(query, 25), 20, 1)?;
     let pages = parse_valid_pages(resp);
     if pages.is_empty() {
-        return Err(anyhow!("Wikimedia Commons không tìm thấy ảnh ngang phù hợp."));
+        return Err(anyhow!("No suitable landscape images found on Wikimedia Commons."));
     }
     let fresh: Vec<&(String, WikiImageInfo)> = pages
         .iter()
@@ -85,7 +85,7 @@ pub fn fetch_random(query: &str, recent_keys: &HashSet<String>) -> Result<Fetche
     } else {
         pages.choose(&mut rng)
     }
-    .ok_or_else(|| anyhow!("Không chọn được ảnh Wikimedia."))?;
+    .ok_or_else(|| anyhow!("Could not select a Wikimedia image."))?;
 
     let bytes = download_bytes_with_retry(&info.url, 30, 1)?;
     let clean_title = title.strip_prefix("File:").unwrap_or(title);
@@ -122,6 +122,7 @@ pub fn browse(query: &str) -> Result<Vec<BrowseItem>> {
                 source_label: "Wikimedia Commons".to_string(),
                 resolution: res,
                 copyright: "Wikimedia Commons".to_string(),
+                download_location: String::new(),
             }
         })
         .collect())

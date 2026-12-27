@@ -9,8 +9,8 @@ use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::*;
 use std::time::Duration;
 
-const POPUP_WIDTH: f32 = 348.0;
-const POPUP_HEIGHT: f32 = 124.0;
+const POPUP_WIDTH: f32 = 360.0;
+const POPUP_HEIGHT: f32 = 136.0;
 const SCREEN_MARGIN: f32 = 18.0;
 const TASKBAR_RESERVE: f32 = 52.0;
 
@@ -128,7 +128,7 @@ impl Render for ReminderOverlayWindow {
                                         div()
                                             .text_xs()
                                             .line_height(px(16.))
-                                            .max_h(px(48.))
+                                            .max_h(px(64.))
                                             .overflow_hidden()
                                             .text_color(rgb(0xf1f5f9))
                                             .child(message),

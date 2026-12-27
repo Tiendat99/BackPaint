@@ -1,0 +1,57 @@
+# Flatpak manifest template for Back Pain't
+# Before submitting to Flathub:
+#   1. Replace `commit` / `tag` with the release commit SHA or tag (e.g. v1.2.1).
+#   2. Generate `cargo-sources.json` for offline builds using:
+#      python3 flatpak-cargo-generator.py Cargo.lock -o cargo-sources.json
+#   3. Add an AppStream MetaInfo file (`io.github.tiendat99.BackPaint.metainfo.xml`).
+app-id: io.github.tiendat99.BackPaint
+runtime: org.gnome.Platform
+runtime-version: "47"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: BackPaint
+
+finish-args:
+  # GUI display servers (Wayland + X11 fallback) and GPU rendering
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # Network access for wallpaper sources & GitHub Releases update checks
+  - --share=network
+  # Favorites and user-selected local wallpaper folders
+  - --filesystem=xdg-pictures:rw
+  # System tray (StatusNotifier), notifications, and OS keyring (libsecret)
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --talk-name=org.freedesktop.Notifications
+  - --talk-name=org.freedesktop.secrets
+  # GNOME desktop wallpaper & desktop icon settings
+  - --filesystem=xdg-run/dconf
+  - --filesystem=~/.config/dconf:ro
+  - --talk-name=ca.desrt.dconf
+  - --env=DCONF_USER_CONFIG_DIR=.config/dconf
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/backpaint/cargo
+
+modules:
+  - name: backpaint
+    buildsystem: simple
+    build-commands:
+      - cargo --offline fetch --manifest-path Cargo.toml --verbose
+      - cargo --offline build --release --bin BackPaint
+      - install -Dm755 target/release/BackPaint /app/bin/BackPaint
+      - install -Dm644 packaging/linux/backpaint.desktop /app/share/applications/io.github.tiendat99.BackPaint.desktop
+      - sed -i 's/^Icon=backpaint$/Icon=io.github.tiendat99.BackPaint/' /app/share/applications/io.github.tiendat99.BackPaint.desktop
+      - install -Dm644 assets/logo.png /app/share/icons/hicolor/256x256/apps/io.github.tiendat99.BackPaint.png
+      - install -Dm644 assets/logo_128.png /app/share/icons/hicolor/128x128/apps/io.github.tiendat99.BackPaint.png
+      - install -Dm644 LICENSE /app/share/licenses/io.github.tiendat99.BackPaint/LICENSE
+    sources:
+      - type: git
+        url: https://github.com/Tiendat99/BackPaint.git
+        tag: v1.2.1
+      # Uncomment after generating offline crate sources with flatpak-cargo-generator:
+      # - cargo-sources.json

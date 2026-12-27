@@ -1,6 +1,5 @@
-use crate::config::WallpaperSource;
 use crate::i18n::{Strings, fit_label, source_display_name};
-use crate::ui::app::{BackPaintApp, friendly_source_label};
+use crate::ui::app::{BackPaintApp, friendly_source_label, ordered_wallpaper_sources};
 use crate::ui::components::{
     RADIUS_PREVIEW, badge, brand_app_bg, brand_border, card, chip_pill, color_swatch, page_header,
     primary_action_pill, section_title,
@@ -222,7 +221,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                     h_flex()
                         .gap_1p5()
                         .flex_wrap()
-                        .children(WallpaperSource::all().iter().copied().map(|src| {
+                        .children(ordered_wallpaper_sources().iter().copied().map(|src| {
                             let is_active = src == active_source;
                             let lbl = source_display_name(src, lang);
                             chip_pill(
@@ -233,9 +232,10 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 cx,
                                 cx.listener(move |this, _, _, cx| {
                                     this.cfg.source = src.as_i32();
-                                    let _ = this.cfg.save();
-                                    this.status_is_error = false;
-                                    this.status_message = format!("-> {lbl}");
+                                    if this.persist_cfg(cx) {
+                                        this.status_is_error = false;
+                                        this.status_message = format!("-> {lbl}");
+                                    }
                                     cx.notify();
                                 }),
                             )

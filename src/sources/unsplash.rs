@@ -24,7 +24,15 @@ struct UnsplashPhoto {
     #[serde(default)]
     height: u32,
     urls: UnsplashUrls,
+    #[serde(default)]
+    links: Option<UnsplashLinks>,
     user: Option<UnsplashUser>,
+}
+
+#[derive(Debug, Deserialize)]
+struct UnsplashLinks {
+    #[serde(default)]
+    download_location: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -47,10 +55,21 @@ fn require_key(cfg: &AppConfig) -> Result<&str> {
     let key = cfg.unsplash_api_key.trim();
     if key.is_empty() {
         return Err(anyhow!(
-            "Nguồn Unsplash cần khóa truy cập riêng. Bạn có thể thêm trong Cài đặt → Nâng cao."
+            "Unsplash requires an API key in Settings -> Advanced."
         ));
     }
     Ok(key)
+}
+
+/// Best-effort Unsplash download tracking ping per Unsplash API guidelines.
+pub fn notify_download(cfg: &AppConfig, download_location: &str) {
+    let key = cfg.unsplash_api_key.trim();
+    if key.is_empty() || !download_location.starts_with("https://api.unsplash.com/") {
+        return;
+    }
+    let sep = if download_location.contains('?') { '&' } else { '?' };
+    let url = format!("{download_location}{sep}client_id={}", urlencoding::encode(key));
+    let _ = super::download_bytes_with_limit(&url, 10, 0, super::MAX_JSON_BYTES);
 }
 
 pub fn fetch_random(
@@ -60,7 +79,7 @@ pub fn fetch_random(
 ) -> Result<FetchedImage> {
     let items = browse(cfg, query)?;
     if items.is_empty() {
-        return Err(anyhow!("Unsplash không tìm thấy ảnh phù hợp."));
+        return Err(anyhow!("No matching Unsplash photos found."));
     }
     let fresh: Vec<&BrowseItem> = items
         .iter()
@@ -72,8 +91,9 @@ pub fn fetch_random(
     } else {
         items.choose(&mut rng)
     }
-    .ok_or_else(|| anyhow!("Không chọn được ảnh Unsplash."))?;
+    .ok_or_else(|| anyhow!("Could not select an Unsplash photo."))?;
 
+    notify_download(cfg, &picked.download_location);
     let bytes = download_bytes_with_retry(&picked.full_url, 25, 1)?;
     Ok(FetchedImage {
         bytes,
@@ -112,6 +132,10 @@ pub fn browse(cfg: &AppConfig, query: &str) -> Result<Vec<BrowseItem>> {
             } else {
                 p.urls.raw
             };
+            let download_location = p
+                .links
+                .map(|l| l.download_location)
+                .unwrap_or_default();
             let res = format!("{}x{}", p.width, p.height);
             BrowseItem {
                 id: format!("uns_{}", p.id),
@@ -122,6 +146,7 @@ pub fn browse(cfg: &AppConfig, query: &str) -> Result<Vec<BrowseItem>> {
                 source_label: format!("Unsplash ({q})"),
                 resolution: res,
                 copyright: format!("Photo by {author} on Unsplash"),
+                download_location,
             }
         })
         .collect())

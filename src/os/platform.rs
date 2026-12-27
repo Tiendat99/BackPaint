@@ -110,7 +110,14 @@ pub fn open_file(path: &Path) {
     }
     #[cfg(target_os = "windows")]
     {
-        let _ = Command::new("notepad.exe").arg(path).spawn();
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+
+        let h_path = HSTRING::from(path.as_os_str());
+        unsafe {
+            let _ = ShellExecuteW(None, w!("open"), &h_path, None, None, SW_SHOWNORMAL);
+        }
     }
     #[cfg(target_os = "macos")]
     {
