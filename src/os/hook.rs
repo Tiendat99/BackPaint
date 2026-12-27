@@ -28,15 +28,25 @@ pub fn run_post_change_hook(
         .unwrap_or("")
         .to_ascii_lowercase();
 
+    #[cfg(target_os = "windows")]
     let mut cmd = if ext == "ps1" {
         let mut c = Command::new("powershell.exe");
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", trimmed]);
         c
     } else if ext == "bat" || ext == "cmd" {
         let mut c = Command::new("cmd.exe");
-        c.args(["/C", trimmed]);
+        c.args(["/S", "/C", trimmed]);
         c
     } else if ext == "sh" {
+        let mut c = Command::new("sh");
+        c.arg(trimmed);
+        c
+    } else {
+        Command::new(trimmed)
+    };
+
+    #[cfg(not(target_os = "windows"))]
+    let mut cmd = if ext == "sh" {
         let mut c = Command::new("sh");
         c.arg(trimmed);
         c
@@ -80,6 +90,7 @@ pub fn run_post_change_hook(
             Ok(None) => {
                 if Instant::now() >= deadline {
                     let _ = child.kill();
+                    let _ = child.wait();
                     let msg = "Hook script timeout (30s).".to_string();
                     logger::warn(&msg);
                     return Some(msg);

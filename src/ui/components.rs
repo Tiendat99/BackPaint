@@ -67,18 +67,23 @@ pub fn brand_dark_text() -> Hsla {
     rgb(0x0f172a).into()
 }
 
-/// Extract the embedded 128x128 brand PNG into app data dir, refreshing if bytes changed.
+/// Extract the embedded 128x128 brand PNG into app data dir once per process, refreshing if bytes changed.
 pub fn ensure_brand_logo_path() -> std::path::PathBuf {
-    const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo_128.png");
-    let path = crate::logger::app_data_dir().join("logo_128.png");
-    let needs_write = match std::fs::read(&path) {
-        Ok(existing) => existing != LOGO_PNG,
-        Err(_) => true,
-    };
-    if needs_write {
-        let _ = std::fs::write(&path, LOGO_PNG);
-    }
-    path
+    static LOGO_PATH: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    LOGO_PATH
+        .get_or_init(|| {
+            const LOGO_PNG: &[u8] = include_bytes!("../../assets/logo_128.png");
+            let path = crate::logger::app_data_dir().join("logo_128.png");
+            let needs_write = match std::fs::read(&path) {
+                Ok(existing) => existing != LOGO_PNG,
+                Err(_) => true,
+            };
+            if needs_write {
+                let _ = crate::config::atomic_write_bytes(&path, LOGO_PNG);
+            }
+            path
+        })
+        .clone()
 }
 
 pub fn page_header(

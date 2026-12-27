@@ -349,14 +349,14 @@ fn blend_rounded_rect(
             let cx = if dx < r {
                 r - dx
             } else if dx >= rw.saturating_sub(r) {
-                dx - (rw - r - 1)
+                dx.saturating_sub(rw.saturating_sub(r).saturating_sub(1))
             } else {
                 0
             };
             let cy = if dy < r {
                 r - dy
             } else if dy >= rh.saturating_sub(r) {
-                dy - (rh - r - 1)
+                dy.saturating_sub(rh.saturating_sub(r).saturating_sub(1))
             } else {
                 0
             };

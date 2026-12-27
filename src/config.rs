@@ -188,7 +188,7 @@ impl Default for AppConfig {
             post_change_script: String::new(),
             hotkey_next: "Ctrl+Alt+W".to_string(),
             hotkey_prev: "Ctrl+Alt+Shift+W".to_string(),
-            close_to_tray: true,
+            close_to_tray: false,
             start_minimized: false,
             internal_interval_minutes: 0,
             language: "auto".to_string(),
@@ -226,7 +226,7 @@ impl AppConfig {
             self.wallhaven_ratio = "landscape".to_string();
         }
         if self.max_history < 1 {
-            self.max_history = 10;
+            self.max_history = 20;
         } else if self.max_history > 50 {
             self.max_history = 50;
         }
@@ -273,10 +273,7 @@ impl AppConfig {
                 }
             }
         }
-        Self {
-            max_history: 10,
-            ..Default::default()
-        }
+        Self::default()
     }
 
     pub fn save(&self) -> io::Result<()> {
@@ -305,38 +302,9 @@ pub fn atomic_write_bytes(target_path: &Path, data: &[u8]) -> io::Result<()> {
     );
     let tmp_path = target_path.with_file_name(tmp_name);
 
-    let write_res = fs::write(&tmp_path, data);
-    if let Err(e) = write_res {
+    if let Err(e) = fs::write(&tmp_path, data) {
         let _ = fs::remove_file(&tmp_path);
         return Err(e);
-    }
-
-    #[cfg(target_os = "windows")]
-    {
-        if target_path.exists() {
-            let bak_path = target_path.with_file_name(format!(
-                "{}.bak",
-                target_path
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("file")
-            ));
-            let _ = fs::remove_file(&bak_path);
-            if fs::rename(target_path, &bak_path).is_ok() {
-                match fs::rename(&tmp_path, target_path) {
-                    Ok(()) => {
-                        let _ = fs::remove_file(&bak_path);
-                        return Ok(());
-                    }
-                    Err(e) => {
-                        let _ = fs::rename(&bak_path, target_path);
-                        let _ = fs::remove_file(&tmp_path);
-                        return Err(e);
-                    }
-                }
-            }
-            let _ = fs::remove_file(target_path);
-        }
     }
 
     match fs::rename(&tmp_path, target_path) {
@@ -394,7 +362,7 @@ mod tests {
         assert_eq!(cfg.resolution, "2560x1440");
         assert_eq!(cfg.wallhaven_ratio, "match");
         assert_eq!(cfg.monitor_mode, "Same");
-        assert!(cfg.close_to_tray);
+        assert!(!cfg.close_to_tray);
         assert!(cfg.pause_on_battery_low);
     }
 

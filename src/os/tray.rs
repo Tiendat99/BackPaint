@@ -1,5 +1,5 @@
-use crate::config::{APP_DISPLAY_NAME, AppConfig};
-use crate::i18n::Strings;
+use crate::config::APP_DISPLAY_NAME;
+use crate::i18n::{Lang, Strings};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 
@@ -28,14 +28,16 @@ pub struct TrayController {
 }
 
 impl TrayController {
-    pub fn new() -> anyhow::Result<Self> {
+    pub fn new(lang: Lang) -> anyhow::Result<Self> {
         #[cfg(target_os = "linux")]
         {
             if std::env::var("DISPLAY").is_err() && std::env::var("WAYLAND_DISPLAY").is_err() {
                 return Err(anyhow::anyhow!("No display available for system tray"));
             }
+            // tray-icon / muda require GTK Rust bindings to be initialized on Linux before Menu::new().
+            gtk::init().map_err(|e| anyhow::anyhow!("GTK initialization failed: {e}"))?;
         }
-        let s = Strings::get(AppConfig::load().lang());
+        let s = Strings::get(lang);
         let menu = Menu::new();
         let m_open = MenuItem::new(s.open_app, true, None);
         let m_next = MenuItem::new(s.new_wallpaper, true, None);
@@ -79,42 +81,52 @@ impl TrayController {
     }
 
     pub fn poll_action(&self) -> Option<TrayAction> {
-        let ev = MenuEvent::receiver().try_recv().ok()?;
-        let id = &ev.id;
-        if id == &self.id_open {
-            Some(TrayAction::OpenWindow)
-        } else if id == &self.id_next {
-            Some(TrayAction::Next)
-        } else if id == &self.id_prev {
-            Some(TrayAction::Prev)
-        } else if id == &self.id_forward {
-            Some(TrayAction::Forward)
-        } else if id == &self.id_fav {
-            Some(TrayAction::Favorite)
-        } else if id == &self.id_toggle_icons {
-            Some(TrayAction::ToggleDesktopIcons)
-        } else if id == &self.id_pause {
-            Some(TrayAction::TogglePause)
-        } else if id == &self.id_quit {
-            Some(TrayAction::Quit)
-        } else {
-            None
+        #[cfg(target_os = "linux")]
+        {
+            let mut count = 0;
+            while gtk::events_pending() && count < 32 {
+                gtk::main_iteration_do(false);
+                count += 1;
+            }
         }
+        while let Ok(ev) = MenuEvent::receiver().try_recv() {
+            let id = &ev.id;
+            if id == &self.id_open {
+                return Some(TrayAction::OpenWindow);
+            } else if id == &self.id_next {
+                return Some(TrayAction::Next);
+            } else if id == &self.id_prev {
+                return Some(TrayAction::Prev);
+            } else if id == &self.id_forward {
+                return Some(TrayAction::Forward);
+            } else if id == &self.id_fav {
+                return Some(TrayAction::Favorite);
+            } else if id == &self.id_toggle_icons {
+                return Some(TrayAction::ToggleDesktopIcons);
+            } else if id == &self.id_pause {
+                return Some(TrayAction::TogglePause);
+            } else if id == &self.id_quit {
+                return Some(TrayAction::Quit);
+            }
+        }
+        None
     }
 }
 
 fn load_tray_icon() -> Icon {
-    const ICO_BYTES: &[u8] = include_bytes!("../../assets/app.ico");
-    if let Ok(img) = image::load_from_memory(ICO_BYTES) {
-        let rgba = img.resize_exact(32, 32, image::imageops::FilterType::Lanczos3).to_rgba8();
+    const PNG_BYTES: &[u8] = include_bytes!("../../assets/logo_128.png");
+    if let Ok(img) = image::load_from_memory(PNG_BYTES) {
+        let rgba = img
+            .resize_exact(32, 32, image::imageops::FilterType::Lanczos3)
+            .to_rgba8();
         if let Ok(icon) = Icon::from_rgba(rgba.into_raw(), 32, 32) {
             return icon;
         }
     }
-    // Fallback solid blue square
+    // Fallback solid slate-blue square matching brand palette
     let mut pixels = Vec::with_capacity(16 * 16 * 4);
     for _ in 0..(16 * 16) {
-        pixels.extend_from_slice(&[24, 92, 198, 255]);
+        pixels.extend_from_slice(&[30, 41, 59, 255]);
     }
     Icon::from_rgba(pixels, 16, 16).expect("fallback tray icon")
 }

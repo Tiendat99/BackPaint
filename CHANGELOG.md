@@ -2,6 +2,28 @@
 
 All notable changes to **Back Pain't** (`BackPaint`) are documented here.
 
+## [Unreleased]
+
+### Added
+- **4 new languages (8 total)**: Added **한국어** (`ko`), **Français** (`fr`), **Español** (`es`), and **Deutsch** (`de`) with full UI, tray menu, context menu, and all 6 anti-back-pain reminder messages.
+- **Auto-fetch on Next**: Stepping forward (`→`, **Next**, `--forward`, or context menu) now automatically fetches and applies a fresh wallpaper when already at the end of history.
+
+### Fixed
+- **Windows close button, taskbar title & right-click menu icon**:
+  - Set explicit `titlebar.title` / `window.set_window_title("Back Pain't")` and `app_id` so the taskbar displays the app name properly.
+  - Changed `close_to_tray` default to `false` (and guard close interception on tray availability + `cx.quit()`) so clicking **X** actually closes Back Pain't cleanly instead of getting stuck minimized.
+  - Extracted `assets/app.ico` to a content-hashed path (`icons/backpaint_<hash8>.ico`), fired `SHChangeNotify(SHCNE_ASSOCCHANGED)`, and auto-refreshed stale menu icons on startup so Windows Explorer immediately shows the new transparent icon.
+- **Linux startup crash**: Added `gtk = "0.19.0"` (already in `Cargo.lock`) on Linux and initialized `gtk::init()` before creating the `tray-icon` menu, plus pumped pending GTK events in `poll_action()`.
+- **Cross-platform self-updater safety**: Prevented macOS/Linux from downloading wrong-OS archives (only accepts the matching platform zip), matched the OS binary name inside archives, and validated ELF/Mach-O magic bytes before replacing the binary.
+- **Full codebase security & bug audit fixes**:
+  - Replaced `cmd.exe /C start` in Windows `open_url` with native `ShellExecuteW` (eliminates shell metacharacter injection).
+  - Fixed macOS AppleScript notification syntax error (`"Back Pain't"` quote escaping) and wallpaper scripts using `on run argv`.
+  - Fixed `tray-icon` always falling back to a solid square by loading embedded `logo_128.png` instead of unsupported `.ico`.
+  - Fixed Linux `xrandr --listmonitors` primary detection (`*` vs `+`), percent-encoded `file://` URIs for spaces/non-ASCII paths, escaped `.desktop` `Exec=` values, removed `.desktop` on menu uninstall, and checked `xfconf-query` / `gsettings` exit codes.
+  - Implemented real cross-process `ApplyMutex` file locking on macOS/Linux, reaped timed-out hook children, fixed Windows `GetMessageW` error loop & added `WM_PAINT` + `SetTimer` checks in the native corner toast, added `COINIT_MULTITHREADED` + RAII `CoUninitialize` in WinRT lock screen, added overflow/OOM guards in WIC decoder, and broadcast `WM_SETTINGCHANGE` for Windows theme/accent sync.
+  - Fixed `parse_hex_color` UTF-8 boundary panic, skipped symlink cycles in recursive local folder scans, prevented fallback local picks from overwriting `config.json`, guarded history filenames against path traversal, used SHA-256 IDs for Wikimedia browse items & thumbnail cache filenames, fixed reminder popup clipping and async open race, cached logo path & smart-pause status off the render path, made all 6 funny reminders reachable, fixed `friendly_source_label` / `friendly_error`, reset `status_is_error`, synced hotkeys/tray on `reset_defaults`, and fixed initial shortcut focus + status bar truncation.
+  - Fixed Japanese typo (`切り替えました`), missing Japanese favorites hint, improved `Lang::from_config` region matching & Unix `LC_MESSAGES`/`LANGUAGE`/`LANG` detection, and softened Vietnamese bathroom reminder tone.
+
 ## [1.2.1] - 2026-12-26
 
 ### Added

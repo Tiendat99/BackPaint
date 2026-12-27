@@ -229,7 +229,7 @@ pub fn crop_for_span(
 
 pub fn parse_hex_color(hex: &str) -> Option<(u8, u8, u8)> {
     let h = hex.trim().trim_start_matches('#');
-    if h.len() != 6 {
+    if h.len() != 6 || !h.is_ascii() {
         return None;
     }
     let r = u8::from_str_radix(&h[0..2], 16).ok()?;
@@ -290,5 +290,12 @@ mod tests {
         let right = crop_for_span(&img, (1920, 0, 1920, 1080), (0, 0, 3840, 1080));
         assert_eq!(left.dimensions(), (1920, 1080));
         assert_eq!(right.dimensions(), (1920, 1080));
+    }
+
+    #[test]
+    fn rejects_non_ascii_hex_color_without_panic() {
+        assert_eq!(parse_hex_color("#FF8800"), Some((255, 136, 0)));
+        assert_eq!(parse_hex_color("aéabc"), None);
+        assert_eq!(parse_hex_color("ééé"), None);
     }
 }

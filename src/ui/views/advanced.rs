@@ -88,6 +88,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .disabled(int_busy)
                                 .label(if snap.menu_matches {
                                     s.remove
+                                } else if snap.menu_exists {
+                                    s.update
                                 } else {
                                     s.enable
                                 })
@@ -161,7 +163,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .outline()
                                         .small()
                                         .disabled(int_busy)
-                                        .label(if snap.task_matches {
+                                        .label(if snap.task_exists {
                                             s.update
                                         } else {
                                             s.enable

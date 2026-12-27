@@ -49,11 +49,24 @@ impl Drop for ApplyMutex {
 }
 
 #[cfg(not(target_os = "windows"))]
-pub struct ApplyMutex;
+pub struct ApplyMutex {
+    _file: std::fs::File,
+}
 
 #[cfg(not(target_os = "windows"))]
 impl ApplyMutex {
     pub fn try_acquire() -> Option<Self> {
-        Some(Self)
+        let lock_path = crate::logger::app_data_dir().join("apply.lock");
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .open(&lock_path)
+            .ok()?;
+        match file.try_lock() {
+            Ok(()) => Some(Self { _file: file }),
+            Err(_) => None,
+        }
     }
 }

@@ -257,8 +257,12 @@ pub fn primary_screen_size() -> (u32, u32) {
             .split(',')
             .filter_map(|s| s.trim().parse().ok())
             .collect();
-        if nums.len() == 4 && nums[2] >= 800 && nums[3] >= 600 {
-            return (nums[2] as u32, nums[3] as u32);
+        if nums.len() == 4 {
+            let w = nums[2] - nums[0];
+            let h = nums[3] - nums[1];
+            if w >= 800 && h >= 600 {
+                return (w as u32, h as u32);
+            }
         }
     }
     (1920, 1080)
@@ -295,12 +299,17 @@ pub fn set_wallpaper_all(image_path: &Path, _fit_style: &str) -> Result<()> {
         return Ok(());
     }
     let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
-    let escaped = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!(
-        "tell application \"System Events\" to set picture of every desktop to \"{escaped}\""
-    );
+    let path_str = abs.to_string_lossy().to_string();
     let out = std::process::Command::new("osascript")
-        .args(["-e", &script])
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "tell application \"System Events\" to set picture of every desktop to (item 1 of argv)",
+            "-e",
+            "end run",
+            &path_str,
+        ])
         .output()
         .map_err(|e| anyhow!("osascript failed: {e}"))?;
     if !out.status.success() {
@@ -322,16 +331,27 @@ pub fn set_wallpaper_monitor(monitor_id: &str, image_path: &Path, fit_style: &st
         return set_wallpaper_all(image_path, fit_style);
     };
     let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
-    let escaped = abs.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"");
-    let script = format!(
-        "tell application \"System Events\" to set picture of desktop {idx} to \"{escaped}\""
-    );
+    let path_str = abs.to_string_lossy().to_string();
+    let idx_arg = idx.to_string();
     let out = std::process::Command::new("osascript")
-        .args(["-e", &script])
+        .args([
+            "-e",
+            "on run argv",
+            "-e",
+            "tell application \"System Events\" to set picture of desktop ((item 1 of argv) as integer) to (item 2 of argv)",
+            "-e",
+            "end run",
+            &idx_arg,
+            &path_str,
+        ])
         .output()
         .map_err(|e| anyhow!("osascript failed: {e}"))?;
     if !out.status.success() {
-        return set_wallpaper_all(image_path, fit_style);
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(anyhow!(
+            "macOS set wallpaper for monitor {monitor_id} failed: {}",
+            err.trim()
+        ));
     }
     Ok(())
 }
@@ -348,8 +368,9 @@ pub fn primary_screen_size() -> (u32, u32) {
         && out.status.success()
     {
         let txt = String::from_utf8_lossy(&out.stdout);
+        let mut fallback: Option<(u32, u32)> = None;
         for line in txt.lines() {
-            if line.contains(" connected") && line.contains("primary") {
+            if line.contains(" connected") {
                 for tok in line.split_whitespace() {
                     if let Some((dim, _)) = tok.split_once('+')
                         && let Some((ws, hs)) = dim.split_once('x')
@@ -357,10 +378,18 @@ pub fn primary_screen_size() -> (u32, u32) {
                         && w >= 640
                         && h >= 480
                     {
-                        return (w, h);
+                        if line.contains("primary") {
+                            return (w, h);
+                        }
+                        if fallback.is_none() {
+                            fallback = Some((w, h));
+                        }
                     }
                 }
             }
+        }
+        if let Some(res) = fallback {
+            return res;
         }
     }
     (1920, 1080)
@@ -378,7 +407,8 @@ pub fn list_monitors() -> Vec<MonitorInfo> {
         for line in txt.lines().skip(1) {
             let parts: Vec<&str> = line.split_whitespace().collect();
             if parts.len() >= 4 {
-                let is_primary = parts[1].starts_with('+');
+                // In `xrandr --listmonitors`, '+' means active and '*' means primary.
+                let is_primary = parts[1].contains('*');
                 let id = parts.last().copied().unwrap_or("primary").to_string();
                 let geom = parts[2];
                 // Format: 1920/527x1080/296+0+0
@@ -417,7 +447,7 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
     }
     let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
     let path_str = abs.to_string_lossy().to_string();
-    let uri = format!("file://{path_str}");
+    let uri = crate::os::platform::path_to_file_uri(&abs);
     let desktop_env = std::env::var("XDG_CURRENT_DESKTOP")
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -445,6 +475,7 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
     if desktop_env.contains("cinnamon")
         && run_ok("gsettings", &["set", "org.cinnamon.desktop.background", "picture-uri", &uri])
     {
+        let _ = run_ok("gsettings", &["set", "org.cinnamon.desktop.background", "picture-options", gnome_opt]);
         return Ok(());
     }
 
@@ -457,18 +488,35 @@ pub fn set_wallpaper_all(image_path: &Path, fit_style: &str) -> Result<()> {
 
     // 4. XFCE
     if desktop_env.contains("xfce") {
-        let _ = run_ok(
-            "xfconf-query",
-            &[
-                "-c",
-                "xfce4-desktop",
-                "-p",
-                "/backdrop/screen0/monitor0/workspace0/last-image",
-                "-s",
-                &path_str,
-            ],
-        );
-        return Ok(());
+        let mut xfce_ok = false;
+        if let Ok(out) = std::process::Command::new("xfconf-query")
+            .args(["-c", "xfce4-desktop", "-l"])
+            .output()
+            && out.status.success()
+        {
+            let props = String::from_utf8_lossy(&out.stdout);
+            for prop in props.lines().filter(|l| l.ends_with("/last-image")) {
+                if run_ok("xfconf-query", &["-c", "xfce4-desktop", "-p", prop, "-s", &path_str]) {
+                    xfce_ok = true;
+                }
+            }
+        }
+        if !xfce_ok {
+            xfce_ok = run_ok(
+                "xfconf-query",
+                &[
+                    "-c",
+                    "xfce4-desktop",
+                    "-p",
+                    "/backdrop/screen0/monitor0/workspace0/last-image",
+                    "-s",
+                    &path_str,
+                ],
+            );
+        }
+        if xfce_ok {
+            return Ok(());
+        }
     }
 
     // 5. Wayland compositors (swww / hyprctl)

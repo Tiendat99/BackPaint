@@ -165,14 +165,15 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                             .outline()
                                                             .icon(IconName::Trash)
                                                             .tooltip(s.delete)
-                                                            .on_click(cx.listener(
-                                                                move |this, _, _, cx| {
-                                                                    history::delete_index(idx);
-                                                                    this.reload_library_state();
-                                                                    cx.notify();
-                                                                },
-                                                            )),
-                                                        ),
+                                                                    .disabled(busy)
+                                                                    .on_click(cx.listener(
+                                                                        move |this, _, _, cx| {
+                                                                            history::delete_index(idx);
+                                                                            this.reload_library_state();
+                                                                            cx.notify();
+                                                                        },
+                                                                    )),
+                                                                ),
                                                 ),
                                         ),
                                 )
@@ -235,6 +236,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         )
                                         .child(
                                             h_flex()
+                                                .flex_shrink_0()
                                                 .gap_1()
                                                 .child(
                                                     Button::new(SharedString::from(format!(
@@ -262,9 +264,13 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                                     .outline()
                                                     .icon(IconName::Trash)
                                                     .tooltip(s.delete)
+                                                    .disabled(busy)
                                                     .on_click(cx.listener(
                                                         move |this, _, _, cx| {
-                                                            let _ = std::fs::remove_file(&del_path);
+                                                            if let Err(e) = std::fs::remove_file(&del_path) {
+                                                                this.status_is_error = true;
+                                                                this.status_message = e.to_string();
+                                                            }
                                                             this.reload_library_state();
                                                             cx.notify();
                                                         },

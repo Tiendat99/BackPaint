@@ -88,6 +88,7 @@ pub fn sync_accent_color(hex: &str) -> bool {
     let abgr: u32 = 0xFF00_0000 | ((b as u32) << 16) | ((g as u32) << 8) | (r as u32);
     let argb: u32 = 0xFF00_0000 | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32);
 
+    let mut wrote = false;
     unsafe {
         let mut hkey = Default::default();
         if RegOpenKeyExW(
@@ -99,13 +100,17 @@ pub fn sync_accent_color(hex: &str) -> bool {
         )
         .is_ok()
         {
-            let _ = RegSetValueExW(
+            if RegSetValueExW(
                 hkey,
                 w!("AccentColorMenu"),
                 Some(0),
                 REG_DWORD,
                 Some(&abgr.to_le_bytes()),
-            );
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
             let _ = RegCloseKey(hkey);
         }
 
@@ -119,24 +124,57 @@ pub fn sync_accent_color(hex: &str) -> bool {
         )
         .is_ok()
         {
-            let _ = RegSetValueExW(
+            if RegSetValueExW(
                 hdwm,
                 w!("AccentColor"),
                 Some(0),
                 REG_DWORD,
                 Some(&abgr.to_le_bytes()),
-            );
-            let _ = RegSetValueExW(
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
+            if RegSetValueExW(
                 hdwm,
                 w!("ColorizationColor"),
                 Some(0),
                 REG_DWORD,
                 Some(&argb.to_le_bytes()),
-            );
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
             let _ = RegCloseKey(hdwm);
         }
     }
-    true
+    if wrote {
+        notify_immersive_color_change();
+    }
+    wrote
+}
+
+#[cfg(target_os = "windows")]
+fn notify_immersive_color_change() {
+    use windows::Win32::Foundation::{LPARAM, WPARAM};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE,
+    };
+    use windows::core::w;
+
+    unsafe {
+        let mut _res = 0usize;
+        let _ = SendMessageTimeoutW(
+            HWND_BROADCAST,
+            WM_SETTINGCHANGE,
+            WPARAM(0),
+            LPARAM(w!("ImmersiveColorSet").as_ptr() as isize),
+            SMTO_ABORTIFHUNG,
+            1000,
+            Some(&mut _res),
+        );
+    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -157,6 +195,7 @@ pub fn sync_app_theme_from_luminance(luminance: f32) {
     use windows::core::w;
 
     let light: u32 = if luminance >= 0.58 { 1 } else { 0 };
+    let mut wrote = false;
     unsafe {
         let mut hkey = Default::default();
         if RegOpenKeyExW(
@@ -168,15 +207,22 @@ pub fn sync_app_theme_from_luminance(luminance: f32) {
         )
         .is_ok()
         {
-            let _ = RegSetValueExW(
+            if RegSetValueExW(
                 hkey,
                 w!("AppsUseLightTheme"),
                 Some(0),
                 REG_DWORD,
                 Some(&light.to_le_bytes()),
-            );
+            )
+            .is_ok()
+            {
+                wrote = true;
+            }
             let _ = RegCloseKey(hkey);
         }
+    }
+    if wrote {
+        notify_immersive_color_change();
     }
 }
 

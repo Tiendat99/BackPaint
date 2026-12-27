@@ -10,7 +10,7 @@ use gpui_kit::*;
 use std::time::Duration;
 
 const POPUP_WIDTH: f32 = 348.0;
-const POPUP_HEIGHT: f32 = 108.0;
+const POPUP_HEIGHT: f32 = 124.0;
 const SCREEN_MARGIN: f32 = 18.0;
 const TASKBAR_RESERVE: f32 = 52.0;
 
@@ -108,6 +108,7 @@ impl Render for ReminderOverlayWindow {
                                             .child(
                                                 div()
                                                     .id("reminder_close_btn")
+                                                    .flex_shrink_0()
                                                     .px_1()
                                                     .py_0p5()
                                                     .rounded(px(RADIUS_CONTROL))
@@ -116,7 +117,8 @@ impl Render for ReminderOverlayWindow {
                                                         st.bg(rgba(0xffffff18))
                                                             .text_color(rgb(0xf8fafc))
                                                     })
-                                                    .on_click(cx.listener(|_, _, window, _| {
+                                                    .on_click(cx.listener(|_, _, window, cx| {
+                                                        cx.stop_propagation();
                                                         window.remove_window();
                                                     }))
                                                     .child(IconName::Close),
@@ -126,17 +128,21 @@ impl Render for ReminderOverlayWindow {
                                         div()
                                             .text_xs()
                                             .line_height(px(16.))
+                                            .max_h(px(48.))
+                                            .overflow_hidden()
                                             .text_color(rgb(0xf1f5f9))
                                             .child(message),
                                     )
                                     .child(
                                         div()
                                             .id("reminder_dismiss_text")
+                                            .self_start()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(rgb(0x94a3b8))
                                             .hover(|st| st.text_color(brand_amber()))
-                                            .on_click(cx.listener(|_, _, window, _| {
+                                            .on_click(cx.listener(|_, _, window, cx| {
+                                                cx.stop_propagation();
                                                 window.remove_window();
                                             }))
                                             .child(s.dismiss),
@@ -180,7 +186,7 @@ pub fn open_reminder_overlay<T: 'static>(
     popup: ReminderPopup,
     lang: Lang,
     cx: &mut Context<T>,
-    on_opened: impl FnOnce(&mut T, WindowHandle<ReminderOverlayWindow>) + 'static,
+    on_opened: impl FnOnce(&mut T, WindowHandle<ReminderOverlayWindow>, &mut Context<T>) + 'static,
 ) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(popup_bounds(cx))),
@@ -203,8 +209,8 @@ pub fn open_reminder_overlay<T: 'static>(
 
     cx.spawn(async move |this, cx| match task.await {
         Ok(handle) => {
-            let _ = this.update(cx, |app, _cx| {
-                on_opened(app, handle);
+            let _ = this.update(cx, |app, cx| {
+                on_opened(app, handle, cx);
             });
         }
         Err(e) => {

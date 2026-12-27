@@ -66,6 +66,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.cfg.monitor_mode = key.to_string();
                                     let _ = this.cfg.save();
+                                    this.status_is_error = false;
                                     this.status_message = label.to_string();
                                     cx.notify();
                                 }))

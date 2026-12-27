@@ -92,6 +92,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                         .gap_3()
                         .child(
                             v_flex()
+                                .flex_1()
                                 .gap_1()
                                 .min_w_0()
                                 .child(
@@ -152,8 +153,8 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                         .outline()
                                         .small()
                                         .icon(IconName::ArrowRight)
-                                        .tooltip(s.next_short)
-                                        .disabled(busy || !can_fwd)
+                                        .tooltip(if can_fwd { s.next_short } else { s.new_wallpaper })
+                                        .disabled(busy)
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             this.trigger_forward(cx);
                                         })),

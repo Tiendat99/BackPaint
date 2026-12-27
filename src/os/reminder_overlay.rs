@@ -2,7 +2,7 @@ use crate::config::{APP_DISPLAY_NAME, AppConfig};
 use crate::i18n::{Lang, funny_reminders};
 use crate::logger;
 use crate::os::guards;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Category of anti-Back-Pain reminder, mapped to an animated GIF/PNG sticker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -28,13 +28,23 @@ impl ReminderKind {
     pub fn message(self, lang: Lang) -> &'static str {
         let list = funny_reminders(lang);
         let idx = match self {
-            Self::Posture => 0,
+            // Mix both posture reminders (0 and 4) so all 6 messages are reachable.
+            Self::Posture => {
+                if rand::random::<bool>() {
+                    0
+                } else {
+                    4
+                }
+            }
             Self::Stretch => 1,
             Self::Water => 2,
             Self::Bathroom => 3,
             Self::Eyes => 5,
         };
-        list.get(idx).copied().unwrap_or(list[0])
+        list.get(idx)
+            .or_else(|| list.first())
+            .copied()
+            .unwrap_or("Time for a quick stretch!")
     }
 
     pub fn random() -> Self {
@@ -92,13 +102,13 @@ impl ReminderPopup {
     }
 }
 
-fn write_if_changed(path: &PathBuf, bytes: &[u8]) {
+fn write_if_changed(path: &Path, bytes: &[u8]) {
     let needs_write = match std::fs::read(path) {
         Ok(existing) => existing != bytes,
         Err(_) => true,
     };
     if needs_write {
-        let _ = std::fs::write(path, bytes);
+        let _ = crate::config::atomic_write_bytes(path, bytes);
     }
 }
 
@@ -114,6 +124,7 @@ pub fn ensure_sticker_files(kind: ReminderKind) -> (PathBuf, PathBuf) {
 
 /// Returns `true` only when reminders are enabled and the user is NOT in a
 /// fullscreen/D3D game or presentation (so hardcore gaming is never impacted).
+#[allow(dead_code)]
 pub fn can_show_reminder(cfg: &AppConfig) -> bool {
     if !cfg.reminder_enabled || cfg.reminder_interval_minutes == 0 {
         return false;
@@ -123,7 +134,10 @@ pub fn can_show_reminder(cfg: &AppConfig) -> bool {
 
 /// Returns `true` when enough time has elapsed to show a reminder.
 pub fn should_fire_reminder(elapsed_minutes: u32, cfg: &AppConfig) -> bool {
-    can_show_reminder(cfg) && elapsed_minutes >= cfg.reminder_interval_minutes
+    if !cfg.reminder_enabled || cfg.reminder_interval_minutes == 0 {
+        return false;
+    }
+    elapsed_minutes >= cfg.reminder_interval_minutes && !guards::is_fullscreen_active()
 }
 
 /// Show a non-intrusive native corner notification/toast (CLI fallback when GUI isn't running).
@@ -140,30 +154,37 @@ pub fn show_native_reminder(popup: &ReminderPopup) {
 
     #[cfg(target_os = "macos")]
     {
-        let msg = popup.message.replace('"', "\\\"");
-        let title = APP_DISPLAY_NAME.replace('\'', "'\\''");
-        let script = format!("display notification \"{msg}\" with title \"{title}\"");
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", &script])
-            .spawn();
+        let mut cmd = std::process::Command::new("osascript");
+        cmd.args([
+            "-e",
+            "on run argv",
+            "-e",
+            "display notification (item 1 of argv) with title (item 2 of argv)",
+            "-e",
+            "end run",
+            popup.message,
+            APP_DISPLAY_NAME,
+        ]);
+        crate::os::platform::spawn_detached(&mut cmd);
     }
 
     #[cfg(target_os = "linux")]
     {
         let icon = popup.png_path.to_string_lossy().to_string();
         let ms = (popup.duration_secs * 1000).to_string();
-        let _ = std::process::Command::new("notify-send")
-            .args([
-                "-a",
-                APP_DISPLAY_NAME,
-                "-t",
-                &ms,
-                "-i",
-                &icon,
-                APP_DISPLAY_NAME,
-                popup.message,
-            ])
-            .spawn();
+        let mut cmd = std::process::Command::new("notify-send");
+        cmd.args([
+            "-a",
+            APP_DISPLAY_NAME,
+            "-t",
+            &ms,
+            "-i",
+            &icon,
+            "--",
+            APP_DISPLAY_NAME,
+            popup.message,
+        ]);
+        crate::os::platform::spawn_detached(&mut cmd);
     }
 }
 
@@ -174,16 +195,18 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
     std::thread::spawn(move || {
         use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
         use windows::Win32::Graphics::Gdi::{
-            CreateSolidBrush, DT_LEFT, DT_WORDBREAK, DeleteObject, DrawTextW, FillRect, ReleaseDC,
-            SetBkMode, SetTextColor, TRANSPARENT, GetDC,
+            BeginPaint, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush, DEFAULT_CHARSET,
+            DEFAULT_PITCH, DEFAULT_QUALITY, DT_LEFT, DT_WORDBREAK, DeleteObject, DrawTextW,
+            EndPaint, FW_MEDIUM, FillRect, OUT_DEFAULT_PRECIS, PAINTSTRUCT, SelectObject,
+            SetBkMode, SetTextColor, TRANSPARENT,
         };
         use windows::Win32::UI::WindowsAndMessaging::{
-            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
-            GetSystemMetrics, LWA_ALPHA, MSG, PostQuitMessage, RegisterClassW, SM_CXSCREEN,
-            SM_CYSCREEN, SW_SHOWNOACTIVATE, SetLayeredWindowAttributes, SetTimer, ShowWindow,
-            TranslateMessage, WM_DESTROY, WM_ERASEBKGND, WM_TIMER, WNDCLASSW,
-            WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
-            WS_POPUP,
+            CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
+            GetMessageW, GetSystemMetrics, GetWindowTextW, LWA_ALPHA, MSG, PostQuitMessage,
+            RegisterClassW, SM_CXSCREEN, SM_CYSCREEN, SW_SHOWNOACTIVATE,
+            SetLayeredWindowAttributes, SetTimer, ShowWindow, TranslateMessage, WM_DESTROY,
+            WM_ERASEBKGND, WM_PAINT, WM_TIMER, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+            WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
         };
         use windows::core::{PCWSTR, w};
 
@@ -195,6 +218,73 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
         ) -> LRESULT {
             match msg {
                 WM_ERASEBKGND => LRESULT(1),
+                WM_PAINT => {
+                    unsafe {
+                        let mut ps = PAINTSTRUCT::default();
+                        let hdc = BeginPaint(hwnd, &mut ps);
+                        if !hdc.0.is_null() {
+                            let mut rc = RECT::default();
+                            let _ = GetClientRect(hwnd, &mut rc);
+                            let bg = CreateSolidBrush(COLORREF(0x003B_291E)); // BGR for #1e293b
+                            FillRect(hdc, &rc, bg);
+                            let _ = DeleteObject(bg.into());
+
+                            let bar = CreateSolidBrush(COLORREF(0x000B_9EF5)); // BGR for #f59e0b
+                            let bar_rect = RECT {
+                                left: 0,
+                                top: 0,
+                                right: 6,
+                                bottom: rc.bottom,
+                            };
+                            FillRect(hdc, &bar_rect, bar);
+                            let _ = DeleteObject(bar.into());
+
+                            let font = CreateFontW(
+                                -14,
+                                0,
+                                0,
+                                0,
+                                FW_MEDIUM.0 as i32,
+                                0,
+                                0,
+                                0,
+                                DEFAULT_CHARSET,
+                                OUT_DEFAULT_PRECIS,
+                                CLIP_DEFAULT_PRECIS,
+                                DEFAULT_QUALITY,
+                                DEFAULT_PITCH.0 as u32,
+                                w!("Segoe UI"),
+                            );
+                            let old_font = if !font.0.is_null() {
+                                Some(SelectObject(hdc, font.into()))
+                            } else {
+                                None
+                            };
+
+                            SetBkMode(hdc, TRANSPARENT);
+                            SetTextColor(hdc, COLORREF(0x00FF_FFFF));
+                            let mut text_rect = RECT {
+                                left: 16,
+                                top: 10,
+                                right: rc.right - 14,
+                                bottom: rc.bottom - 10,
+                            };
+                            let mut title_buf = vec![0u16; 512];
+                            let n = GetWindowTextW(hwnd, &mut title_buf) as usize;
+                            let mut buf = title_buf[..n.min(title_buf.len())].to_vec();
+                            if !buf.is_empty() {
+                                DrawTextW(hdc, &mut buf, &mut text_rect, DT_LEFT | DT_WORDBREAK);
+                            }
+
+                            if let Some(prev) = old_font {
+                                SelectObject(hdc, prev);
+                                let _ = DeleteObject(font.into());
+                            }
+                        }
+                        let _ = EndPaint(hwnd, &ps);
+                    }
+                    LRESULT(0)
+                }
                 WM_TIMER => {
                     unsafe {
                         let _ = DestroyWindow(hwnd);
@@ -222,12 +312,12 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
 
             let sw = GetSystemMetrics(SM_CXSCREEN).max(800);
             let sh = GetSystemMetrics(SM_CYSCREEN).max(600);
-            let w_px = 340i32;
-            let h_px = 78i32;
+            let w_px = 360i32;
+            let h_px = 86i32;
             let x = sw - w_px - 20;
             let y = sh - h_px - 60;
 
-            let title_w: Vec<u16> = format!("{APP_DISPLAY_NAME}: {message}")
+            let title_w: Vec<u16> = format!("BACK PAIN'T CHECK\n{message}")
                 .encode_utf16()
                 .chain(std::iter::once(0))
                 .collect();
@@ -258,48 +348,14 @@ fn spawn_windows_corner_toast(message: String, duration_secs: u64) {
                 return;
             }
             let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 235, LWA_ALPHA);
+            if SetTimer(Some(hwnd), 1, (duration_secs as u32).saturating_mul(1000), None) == 0 {
+                let _ = DestroyWindow(hwnd);
+                return;
+            }
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
 
-            let hdc = GetDC(Some(hwnd));
-            if !hdc.0.is_null() {
-                let bg = CreateSolidBrush(COLORREF(0x003B_291E)); // BGR for #1e293b
-                let full = RECT {
-                    left: 0,
-                    top: 0,
-                    right: w_px,
-                    bottom: h_px,
-                };
-                FillRect(hdc, &full, bg);
-                let _ = DeleteObject(bg.into());
-
-                let bar = CreateSolidBrush(COLORREF(0x000B_9EF5)); // BGR for #f59e0b
-                let bar_rect = RECT {
-                    left: 0,
-                    top: 0,
-                    right: 6,
-                    bottom: h_px,
-                };
-                FillRect(hdc, &bar_rect, bar);
-                let _ = DeleteObject(bar.into());
-
-                SetBkMode(hdc, TRANSPARENT);
-                SetTextColor(hdc, COLORREF(0x00FF_FFFF));
-                let mut text_rect = RECT {
-                    left: 16,
-                    top: 10,
-                    right: w_px - 14,
-                    bottom: h_px - 10,
-                };
-                let mut buf: Vec<u16> = format!("BACK PAIN'T CHECK\n{message}")
-                    .encode_utf16()
-                    .collect();
-                DrawTextW(hdc, &mut buf, &mut text_rect, DT_LEFT | DT_WORDBREAK);
-                ReleaseDC(Some(hwnd), hdc);
-            }
-
-            SetTimer(Some(hwnd), 1, (duration_secs as u32) * 1000, None);
             let mut msg = MSG::default();
-            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+            while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
                 let _ = TranslateMessage(&msg);
                 DispatchMessageW(&msg);
             }

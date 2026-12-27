@@ -58,16 +58,16 @@ impl HotkeyController {
     }
 
     pub fn poll_action(&self) -> Option<HotkeyAction> {
-        let ev = GlobalHotKeyEvent::receiver().try_recv().ok()?;
-        if ev.state != HotKeyState::Pressed {
-            return None;
+        while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
+            if ev.state != HotKeyState::Pressed {
+                continue;
+            }
+            if Some(ev.id) == self.next_id {
+                return Some(HotkeyAction::Next);
+            } else if Some(ev.id) == self.prev_id {
+                return Some(HotkeyAction::Prev);
+            }
         }
-        if Some(ev.id) == self.next_id {
-            Some(HotkeyAction::Next)
-        } else if Some(ev.id) == self.prev_id {
-            Some(HotkeyAction::Prev)
-        } else {
-            None
-        }
+        None
     }
 }

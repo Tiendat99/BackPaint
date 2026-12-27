@@ -35,26 +35,29 @@ pub fn is_wayland() -> bool {
         || std::env::var("WAYLAND_DISPLAY").is_ok()
 }
 
-/// Open an external HTTPS URL in the user's default browser.
+/// Open an external HTTPS/HTTP URL in the user's default browser.
 pub fn open_url(url: &str) {
     if !url.starts_with("https://") && !url.starts_with("http://") {
         return;
     }
     #[cfg(target_os = "windows")]
     {
-        use std::os::windows::process::CommandExt;
-        let _ = Command::new("cmd.exe")
-            .args(["/C", "start", "", url])
-            .creation_flags(0x0800_0000)
-            .spawn();
+        use windows::Win32::UI::Shell::ShellExecuteW;
+        use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+        use windows::core::{HSTRING, w};
+
+        let h_url = HSTRING::from(url);
+        unsafe {
+            let _ = ShellExecuteW(None, w!("open"), &h_url, None, None, SW_SHOWNORMAL);
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(url).spawn();
+        spawn_detached(Command::new("open").arg(url));
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("xdg-open").arg(url).spawn();
+        spawn_detached(Command::new("xdg-open").arg(url));
     }
 }
 
@@ -72,13 +75,15 @@ pub fn reveal_file(path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").args(["-R"]).arg(path).spawn();
+        spawn_detached(Command::new("open").args(["-R"]).arg(path));
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(parent) = path.parent() {
-            let _ = Command::new("xdg-open").arg(parent).spawn();
-        }
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        spawn_detached(Command::new("xdg-open").arg(parent));
     }
 }
 
@@ -90,11 +95,11 @@ pub fn open_directory(dir: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(dir).spawn();
+        spawn_detached(Command::new("open").arg(dir));
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("xdg-open").arg(dir).spawn();
+        spawn_detached(Command::new("xdg-open").arg(dir));
     }
 }
 
@@ -109,10 +114,36 @@ pub fn open_file(path: &Path) {
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = Command::new("open").arg(path).spawn();
+        spawn_detached(Command::new("open").arg(path));
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = Command::new("xdg-open").arg(path).spawn();
+        spawn_detached(Command::new("xdg-open").arg(path));
+    }
+}
+
+/// Encode a filesystem path as a proper RFC 8089 `file://` URI, percent-encoding
+/// spaces, `#`, `?`, `%`, and non-ASCII characters while preserving `/` separators.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy();
+    let encoded: String = raw
+        .split('/')
+        .map(|seg| urlencoding::encode(seg).into_owned())
+        .collect::<Vec<_>>()
+        .join("/");
+    if encoded.starts_with('/') {
+        format!("file://{encoded}")
+    } else {
+        format!("file:///{encoded}")
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn spawn_detached(cmd: &mut Command) {
+    if let Ok(mut child) = cmd.spawn() {
+        std::thread::spawn(move || {
+            let _ = child.wait();
+        });
     }
 }

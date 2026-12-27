@@ -86,8 +86,8 @@ pub fn handle_args(args: &[String]) -> Option<i32> {
             Some(if res.success { 0 } else { 1 })
         }
         "--forward" | "/forward" => {
-            let cfg = AppConfig::load();
-            let res = engine::apply_forward(&cfg);
+            let mut cfg = AppConfig::load();
+            let res = engine::apply_forward(&mut cfg);
             if !res.success {
                 write_stdout_line(&res.message);
             }

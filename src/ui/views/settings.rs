@@ -615,6 +615,7 @@ fn slider_row(
 ) -> impl IntoElement {
     v_flex()
         .flex_1()
+        .min_w_0()
         .gap_1p5()
         .child(
             div()

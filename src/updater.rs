@@ -10,7 +10,9 @@ use std::path::{Path, PathBuf};
 #[cfg(target_os = "windows")]
 use std::process::Command;
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const PREFERRED_ZIP_ASSET: &str = "BackPaint-win64.zip";
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub const FALLBACK_EXE_ASSET: &str = "BackPaint.exe";
 pub const CHECKSUMS_ASSET: &str = "SHA256SUMS.txt";
 
@@ -121,24 +123,20 @@ fn pick_release_asset(assets: &[ReleaseAsset]) -> Option<(&ReleaseAsset, bool)> 
     {
         return Some((a, true));
     }
-    if let Some(a) = assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(PREFERRED_ZIP_ASSET))
-    {
-        return Some((a, true));
-    }
-    if let Some(a) = assets.iter().find(|a| {
-        let lower = a.name.to_ascii_lowercase();
-        lower.ends_with(".zip") && lower.contains("backpaint")
-    }) {
-        return Some((a, true));
-    }
     #[cfg(target_os = "windows")]
-    if let Some(a) = assets
-        .iter()
-        .find(|a| a.name.eq_ignore_ascii_case(FALLBACK_EXE_ASSET))
     {
-        return Some((a, false));
+        if let Some(a) = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(PREFERRED_ZIP_ASSET))
+        {
+            return Some((a, true));
+        }
+        if let Some(a) = assets
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(FALLBACK_EXE_ASSET))
+        {
+            return Some((a, false));
+        }
     }
     None
 }
@@ -318,8 +316,14 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_exe: &Path) -> Result<()> {
             .file_name()
             .and_then(|n| n.to_str())
             .map(|n| {
-                n.eq_ignore_ascii_case(FALLBACK_EXE_ASSET)
-                    || n.eq_ignore_ascii_case("BackPaint")
+                #[cfg(target_os = "windows")]
+                {
+                    n.eq_ignore_ascii_case(FALLBACK_EXE_ASSET)
+                }
+                #[cfg(not(target_os = "windows"))]
+                {
+                    n.eq_ignore_ascii_case("BackPaint")
+                }
             })
             .unwrap_or(false);
         if is_exe {
@@ -425,12 +429,33 @@ pub fn download_and_stage(info: &UpdateInfo, target_exe: &Path) -> Result<PathBu
                 return Err(anyhow!("Downloaded file is not a valid Windows executable."));
             }
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "linux")]
         {
             let mut head = [0u8; 4];
             let mut f = File::open(&staged_exe)?;
             f.read_exact(&mut head)
                 .context("Update binary too small or corrupted")?;
+            if &head != b"\x7fELF" {
+                return Err(anyhow!("Downloaded file is not a valid Linux ELF executable."));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut head = [0u8; 4];
+            let mut f = File::open(&staged_exe)?;
+            f.read_exact(&mut head)
+                .context("Update binary too small or corrupted")?;
+            let valid_macho = matches!(
+                head,
+                [0xFE, 0xED, 0xFA, 0xCE]
+                    | [0xCE, 0xFA, 0xED, 0xFE]
+                    | [0xFE, 0xED, 0xFA, 0xCF]
+                    | [0xCF, 0xFA, 0xED, 0xFE]
+                    | [0xCA, 0xFE, 0xBA, 0xBE]
+            );
+            if !valid_macho {
+                return Err(anyhow!("Downloaded file is not a valid macOS Mach-O executable."));
+            }
         }
         Ok(())
     })();
@@ -545,6 +570,7 @@ mod tests {
 
     #[test]
     fn picks_zip_asset_over_exe() {
+        let preferred = crate::os::platform::platform_zip_asset();
         let assets = vec![
             ReleaseAsset {
                 name: "BackPaint.exe".into(),
@@ -553,15 +579,26 @@ mod tests {
                 digest: None,
             },
             ReleaseAsset {
-                name: "BackPaint-win64.zip".into(),
-                browser_download_url: "https://example.com/BackPaint-win64.zip".into(),
+                name: preferred.into(),
+                browser_download_url: format!("https://example.com/{preferred}"),
                 size: 80,
                 digest: None,
             },
         ];
         let (picked, is_zip) = pick_release_asset(&assets).unwrap();
         assert!(is_zip);
-        assert_eq!(picked.name, "BackPaint-win64.zip");
+        assert_eq!(picked.name, preferred);
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            let win_only = vec![ReleaseAsset {
+                name: "BackPaint-win64.zip".into(),
+                browser_download_url: "https://example.com/BackPaint-win64.zip".into(),
+                size: 80,
+                digest: None,
+            }];
+            assert!(pick_release_asset(&win_only).is_none());
+        }
     }
 
     #[test]
@@ -585,7 +622,12 @@ mod tests {
         let base = std::env::temp_dir().join(format!("bp_zip_test_{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&base).unwrap();
         let zip_path = base.join("test.zip");
-        let dst_exe = base.join("BackPaint.exe.new");
+        let dst_exe = base.join("BackPaint.new");
+        let bin_entry = if cfg!(target_os = "windows") {
+            "BackPaint-win64/BackPaint.exe"
+        } else {
+            "BackPaint"
+        };
 
         {
             let file = File::create(&zip_path).unwrap();
@@ -593,13 +635,13 @@ mod tests {
             let opts = zip::write::SimpleFileOptions::default();
             writer.start_file("README.md", opts).unwrap();
             writer.write_all(b"readme").unwrap();
-            writer.start_file("BackPaint-win64/BackPaint.exe", opts).unwrap();
-            writer.write_all(b"MZ_FAKE_BIN").unwrap();
+            writer.start_file(bin_entry, opts).unwrap();
+            writer.write_all(b"FAKE_BIN").unwrap();
             writer.finish().unwrap();
         }
 
         extract_exe_from_zip(&zip_path, &dst_exe).unwrap();
-        assert_eq!(fs::read(&dst_exe).unwrap(), b"MZ_FAKE_BIN");
+        assert_eq!(fs::read(&dst_exe).unwrap(), b"FAKE_BIN");
         let _ = fs::remove_dir_all(&base);
     }
 }

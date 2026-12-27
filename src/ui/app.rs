@@ -74,7 +74,7 @@ pub enum LibraryTab {
 
 pub enum WorkerEvent {
     WallpaperChanged(ChangeResult),
-    ExploreLoaded(ExploreSource, Result<Vec<BrowseItem>, String>),
+    ExploreLoaded(u64, ExploreSource, Result<Vec<BrowseItem>, String>),
     ThumbnailReady(String, PathBuf),
     IntegrationRefreshed(IntegrationSnapshot),
     IntegrationActionDone(Result<String, String>),
@@ -135,7 +135,7 @@ pub fn friendly_error(raw: &str) -> String {
     if lower.contains("unsplash") && (lower.contains("key") || lower.contains("khóa")) {
         return "Unsplash requires an API key in Settings → Advanced.".to_string();
     }
-    if lower.contains("thư mục ảnh không tồn tại") || lower.contains("not found") {
+    if lower.contains("thư mục ảnh không tồn tại") {
         return "Selected local folder does not exist. Please pick it again in Settings.".to_string();
     }
     if lower.contains("không tìm thấy ảnh hợp lệ") {
@@ -144,10 +144,14 @@ pub fn friendly_error(raw: &str) -> String {
     if lower.contains("quá nhỏ") {
         return "Image resolution is too small for wallpaper use.".to_string();
     }
-    if lower.contains("429") || lower.contains("rate limit") {
+    if lower.contains("status 429") || lower.contains("429 too many") || lower.contains("rate limit") {
         return "Source is rate-limited. Please wait a moment and try again.".to_string();
     }
-    if lower.contains("401") || lower.contains("403") {
+    if lower.contains("status 401")
+        || lower.contains("401 unauthorized")
+        || lower.contains("status 403")
+        || lower.contains("403 forbidden")
+    {
         return "Invalid API key or insufficient permissions.".to_string();
     }
     raw.to_string()
@@ -161,13 +165,32 @@ pub fn friendly_source_label(raw: &str, lang: Lang) -> String {
     let s_picsum = source_display_name(WallpaperSource::Picsum, lang);
     let s_bing = source_display_name(WallpaperSource::BingDaily, lang);
     let s_nasa = source_display_name(WallpaperSource::NasaApod, lang);
-    raw.replace("Local fallback:", s_local)
-        .replace("Local:", s_local)
-        .replace("Bing Daily 4K", s_bing)
-        .replace("NASA APOD", s_nasa)
-        .replace("Wikimedia Commons", "Wikimedia")
-        .replace("Picsum Photos", s_picsum)
-        .replace("Picsum", s_picsum)
+
+    if let Some(rest) = raw.strip_prefix("Local fallback:") {
+        return format!("{s_local} (fallback): {}", rest.trim());
+    }
+    if let Some(rest) = raw.strip_prefix("Local:") {
+        return format!("{s_local}: {}", rest.trim());
+    }
+    if let Some(rest) = raw.strip_prefix("Bing Daily 4K") {
+        return format!("{s_bing}{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix("Bing:") {
+        return format!("{s_bing}: {}", rest.trim());
+    }
+    if let Some(rest) = raw.strip_prefix("NASA APOD") {
+        return format!("{s_nasa}{rest}");
+    }
+    if let Some(rest) = raw.strip_prefix("NASA:") {
+        return format!("{s_nasa}: {}", rest.trim());
+    }
+    if let Some(rest) = raw.strip_prefix("Wikimedia Commons") {
+        return format!("Wikimedia{rest}");
+    }
+    if raw == "Picsum" || raw == "Picsum Photos" {
+        return s_picsum.to_string();
+    }
+    raw.to_string()
 }
 
 pub struct BackPaintApp {
@@ -179,8 +202,9 @@ pub struct BackPaintApp {
     pub status_message: String,
     pub status_is_error: bool,
 
-    // Standalone bottom-right corner overlay window handle
+    // Standalone bottom-right corner overlay window handle & generation token
     pub reminder_window: Option<WindowHandle<reminder_window::ReminderOverlayWindow>>,
+    reminder_gen: u64,
     pub integration_busy: bool,
 
     // Preview & library state
@@ -203,6 +227,7 @@ pub struct BackPaintApp {
     pub explore_items: Vec<BrowseItem>,
     pub thumb_cache: HashMap<String, PathBuf>,
     pub explore_query_input: Entity<InputState>,
+    explore_req_id: u64,
 
     // Inputs & sliders
     pub topics_input: Entity<InputState>,
@@ -227,6 +252,10 @@ pub struct BackPaintApp {
     pub update_installing: bool,
     pub available_update: Option<UpdateInfo>,
     pub update_status: Option<String>,
+
+    // Cached smart-pause state (avoid spawning OS subprocesses on every render frame)
+    cached_smart_paused: bool,
+    smart_pause_checked_at: Instant,
 
     // Focus & background communication
     focus_handle: FocusHandle,
@@ -316,16 +345,19 @@ impl BackPaintApp {
             }));
         }
 
-        window.on_window_should_close(cx, |window, _cx| {
-            if AppConfig::load().close_to_tray {
+        let tray = TrayController::new(lang).ok();
+        let has_tray = tray.is_some();
+        window.on_window_should_close(cx, move |window, cx| {
+            let should_minimize = has_tray && AppConfig::load().close_to_tray;
+            if should_minimize {
                 window.minimize_window();
                 false
             } else {
+                cx.quit();
                 true
             }
         });
-
-        let tray = TrayController::new().ok();
+        focus_handle.focus(window, cx);
         let hotkeys = HotkeyController::new(&cfg.hotkey_next, &cfg.hotkey_prev);
 
         let mut app = Self {
@@ -337,6 +369,7 @@ impl BackPaintApp {
             status_message: s.status_ready.to_string(),
             status_is_error: false,
             reminder_window: None,
+            reminder_gen: 0,
             integration_busy: false,
 
             current_entry: None,
@@ -356,6 +389,7 @@ impl BackPaintApp {
             explore_items: Vec::new(),
             thumb_cache: HashMap::new(),
             explore_query_input,
+            explore_req_id: 0,
 
             topics_input,
             local_folder_input,
@@ -376,6 +410,8 @@ impl BackPaintApp {
             update_installing: false,
             available_update: None,
             update_status: None,
+            cached_smart_paused: false,
+            smart_pause_checked_at: Instant::now() - Duration::from_secs(60),
             focus_handle,
             tx,
             rx,
@@ -430,8 +466,8 @@ impl BackPaintApp {
                     };
                     self.reload_library_state();
                 }
-                WorkerEvent::ExploreLoaded(src, result) => {
-                    if self.explore_source == src {
+                WorkerEvent::ExploreLoaded(req_id, src, result) => {
+                    if self.explore_req_id == req_id && self.explore_source == src {
                         self.explore_loading = false;
                         match result {
                             Ok(items) => {
@@ -512,12 +548,19 @@ impl BackPaintApp {
                     match result {
                         Ok(ver) => {
                             self.status_is_error = false;
-                            self.status_message = format!("Updated to v{ver}. Restarting...");
-                            if let Some(prev) = self.reminder_window.take() {
-                                let _ = prev.update(cx, |_, window, _| window.remove_window());
+                            if cfg!(target_os = "windows") {
+                                self.status_message = format!("Updated to v{ver}. Restarting...");
+                                if let Some(prev) = self.reminder_window.take() {
+                                    let _ = prev.update(cx, |_, window, _| window.remove_window());
+                                }
+                                cx.quit();
+                                return;
+                            } else {
+                                self.available_update = None;
+                                self.status_message =
+                                    format!("Updated to v{ver}. Please reopen the app.");
+                                self.update_status = Some(self.status_message.clone());
                             }
-                            cx.quit();
-                            return;
                         }
                         Err(e) => {
                             self.update_status = Some(e.clone());
@@ -526,6 +569,16 @@ impl BackPaintApp {
                         }
                     }
                 }
+            }
+        }
+
+        // Periodically refresh cached smart-pause status (every 5s) instead of every render frame.
+        if self.smart_pause_checked_at.elapsed() >= Duration::from_secs(5) {
+            self.smart_pause_checked_at = Instant::now();
+            let paused = guards::check_smart_pause(&self.cfg).paused;
+            if paused != self.cached_smart_paused {
+                self.cached_smart_paused = paused;
+                changed = true;
             }
         }
 
@@ -586,6 +639,8 @@ impl BackPaintApp {
             return;
         }
         self.last_reminder = Instant::now();
+        self.reminder_gen = self.reminder_gen.wrapping_add(1);
+        let reminder_seq = self.reminder_gen;
         let lang = self.cfg.lang();
         let popup = ReminderPopup::new(ReminderKind::random(), lang);
 
@@ -596,8 +651,14 @@ impl BackPaintApp {
             });
         }
 
-        reminder_window::open_reminder_overlay(popup, lang, cx, |app, handle| {
-            app.reminder_window = Some(handle);
+        reminder_window::open_reminder_overlay(popup, lang, cx, move |app, handle, cx| {
+            if app.reminder_gen == reminder_seq {
+                app.reminder_window = Some(handle);
+            } else {
+                let _ = handle.update(cx, |_, window, _| {
+                    window.remove_window();
+                });
+            }
         });
         cx.notify();
     }
@@ -674,19 +735,34 @@ impl BackPaintApp {
 
     pub fn set_language(&mut self, code: &str, cx: &mut Context<Self>) {
         self.cfg.language = code.to_string();
-        let _ = self.cfg.save();
-        // Rebuild tray menu so labels immediately reflect the new language
-        if let Ok(new_tray) = TrayController::new() {
-            self.tray = Some(new_tray);
+        let lang = self.cfg.lang();
+        let s = Strings::get(lang);
+        match self.cfg.save() {
+            Ok(()) => {
+                // Rebuild tray menu so labels immediately reflect the new language.
+                if let Ok(new_tray) = TrayController::new(lang) {
+                    self.tray = Some(new_tray);
+                }
+                if let Some(info) = &self.available_update {
+                    self.update_status =
+                        Some(format!("{}{}", s.update_badge_prefix, info.version));
+                }
+                self.status_is_error = false;
+                self.status_message = s.status_saved.to_string();
+            }
+            Err(_) => {
+                self.status_is_error = true;
+                self.status_message = s.status_save_failed.to_string();
+            }
         }
-        let s = Strings::get(self.cfg.lang());
-        self.status_is_error = false;
-        self.status_message = s.status_saved.to_string();
         cx.notify();
     }
 
     pub fn toggle_pause(&mut self, cx: &mut Context<Self>) {
         self.manual_paused = !self.manual_paused;
+        if !self.manual_paused {
+            self.last_auto_rotate = Instant::now();
+        }
         let s = Strings::get(self.cfg.lang());
         self.status_is_error = false;
         self.status_message = if self.manual_paused {
@@ -817,7 +893,14 @@ impl BackPaintApp {
             .update(cx, |s, cx| s.set_value(0.0, window, cx));
         self.cfg = cfg;
         let _ = self.cfg.save();
-        let s = Strings::get(self.cfg.lang());
+        if let Some(hk) = self.hotkeys.as_mut() {
+            hk.update(&self.cfg.hotkey_next, &self.cfg.hotkey_prev);
+        }
+        let lang = self.cfg.lang();
+        if let Ok(new_tray) = TrayController::new(lang) {
+            self.tray = Some(new_tray);
+        }
+        let s = Strings::get(lang);
         self.status_is_error = false;
         self.status_message = s.status_reset.to_string();
         cx.notify();
@@ -873,10 +956,10 @@ impl BackPaintApp {
         self.busy = true;
         self.status_is_error = false;
         self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
-        let cfg = self.cfg.clone();
+        let mut cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
-            let res = engine::apply_forward(&cfg);
+            let res = engine::apply_forward(&mut cfg);
             let _ = tx.send(WorkerEvent::WallpaperChanged(res));
         });
         cx.notify();
@@ -887,6 +970,7 @@ impl BackPaintApp {
             return;
         }
         self.busy = true;
+        self.status_is_error = false;
         self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -907,6 +991,7 @@ impl BackPaintApp {
             return;
         }
         self.busy = true;
+        self.status_is_error = false;
         self.status_message = Strings::get(self.cfg.lang()).status_changing.to_string();
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
@@ -923,7 +1008,8 @@ impl BackPaintApp {
         }
         self.busy = true;
         self.status_is_error = false;
-        self.status_message = format!("{} \"{}\"", Strings::get(self.cfg.lang()).loading, item.title);
+        let prefix = Strings::get(self.cfg.lang()).loading.trim_end_matches("...");
+        self.status_message = format!("{prefix} \"{}\"...", item.title);
         let cfg = self.cfg.clone();
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -954,6 +1040,8 @@ impl BackPaintApp {
         self.explore_source = src;
         self.explore_loading = true;
         self.explore_error = None;
+        self.explore_req_id = self.explore_req_id.wrapping_add(1);
+        let req_id = self.explore_req_id;
         self.sync_inputs_to_cfg(cx);
         let query = self.explore_query_input.read(cx).value().to_string();
         let cfg = self.cfg.clone();
@@ -968,7 +1056,7 @@ impl BackPaintApp {
                 ExploreSource::Unsplash => sources::unsplash::browse(&cfg, &query),
             }
             .map_err(|e| e.to_string());
-            let _ = tx.send(WorkerEvent::ExploreLoaded(src, loaded));
+            let _ = tx.send(WorkerEvent::ExploreLoaded(req_id, src, loaded));
         });
         cx.notify();
     }
@@ -981,12 +1069,8 @@ impl BackPaintApp {
             if url.is_empty() {
                 continue;
             }
-            let file_name = format!(
-                "{}.jpg",
-                id.chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
-                    .collect::<String>()
-            );
+            let hash = updater::sha256_hex(url.as_bytes());
+            let file_name = format!("{}.jpg", &hash[..16]);
             let dst = thumbs_dir.join(file_name);
             let tx = self.tx.clone();
             std::thread::spawn(move || {
@@ -1020,6 +1104,7 @@ impl BackPaintApp {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             updater::cleanup_old_binary();
+            integration::refresh_menu_icon_if_registered();
             let report = integration::cleanup_legacy_non_elevated();
             if report.removed_any() {
                 let _ = tx.send(WorkerEvent::LegacyCleaned(report));
@@ -1056,7 +1141,8 @@ impl BackPaintApp {
         };
         self.update_installing = true;
         self.status_is_error = false;
-        self.status_message = format!("{} v{}...", Strings::get(self.cfg.lang()).updating, info.version);
+        let prefix = Strings::get(self.cfg.lang()).updating.trim_end_matches("...");
+        self.status_message = format!("{prefix} v{}...", info.version);
         self.update_status = Some(self.status_message.clone());
         let tx = self.tx.clone();
         std::thread::spawn(move || {
@@ -1121,7 +1207,7 @@ impl BackPaintApp {
     }
 
     pub fn active_pause_reason(&self) -> bool {
-        self.manual_paused || guards::check_smart_pause(&self.cfg).paused
+        self.manual_paused || self.cached_smart_paused
     }
 }
 
@@ -1150,6 +1236,7 @@ impl Render for BackPaintApp {
                     || ev.keystroke.modifiers.control
                     || ev.keystroke.modifiers.alt
                     || ev.keystroke.modifiers.platform
+                    || ev.keystroke.modifiers.shift
                 {
                     return;
                 }
@@ -1250,6 +1337,7 @@ impl Render for BackPaintApp {
                                     .h(px(28.))
                                     .flex_shrink_0()
                                     .px_5()
+                                    .gap_2()
                                     .items_center()
                                     .justify_between()
                                     .border_t_1()
@@ -1257,6 +1345,8 @@ impl Render for BackPaintApp {
                                     .bg(brand_card_bg(dark))
                                     .child(
                                         div()
+                                            .flex_1()
+                                            .min_w_0()
                                             .text_xs()
                                             .text_color(status_color)
                                             .truncate()
@@ -1264,6 +1354,7 @@ impl Render for BackPaintApp {
                                     )
                                     .child(
                                         div()
+                                            .flex_shrink_0()
                                             .text_xs()
                                             .text_color(if dark {
                                                 rgb(0xfbbf24)

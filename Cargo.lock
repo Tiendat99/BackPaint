@@ -632,6 +632,7 @@ dependencies = [
  "dirs 6.0.0",
  "global-hotkey",
  "gpui-kit",
+ "gtk",
  "image",
  "rand 0.9.5",
  "reqwest 0.13.5",

@@ -99,7 +99,10 @@ pub fn is_legacy_menu_command(key_name: &str, command: &str) -> bool {
     }
     let lower_cmd = command.trim().to_ascii_lowercase();
     if lower_cmd.is_empty() {
-        return true;
+        // Only treat empty-command entries as legacy for our exact historical app names,
+        // avoiding false positives on unrelated cascading menus named "ChangeWallpaper".
+        return key_name.eq_ignore_ascii_case("Wallcraft")
+            || key_name.eq_ignore_ascii_case("WallpaperChanger");
     }
     LEGACY_SIGNATURES.iter().any(|sig| lower_cmd.contains(sig))
 }
@@ -231,6 +234,60 @@ pub fn is_menu_pointing_to_self() -> bool {
 }
 
 #[cfg(target_os = "windows")]
+fn ensure_menu_icon_path() -> PathBuf {
+    const ICO_BYTES: &[u8] = include_bytes!("../../assets/app.ico");
+    let hash = crate::updater::sha256_hex(ICO_BYTES);
+    let short_hash = &hash[..8];
+    let dir = crate::logger::ensure_dir(&crate::logger::app_data_dir().join("icons"));
+    let target = dir.join(format!("backpaint_{short_hash}.ico"));
+    if !target.exists() {
+        // Remove stale icon files from older versions so the folder stays clean.
+        if let Ok(entries) = std::fs::read_dir(&dir) {
+            for entry in entries.flatten() {
+                let p = entry.path();
+                if p != target
+                    && p.extension()
+                        .and_then(|e| e.to_str())
+                        .is_some_and(|e| e.eq_ignore_ascii_case("ico"))
+                {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+        let _ = crate::config::atomic_write_bytes(&target, ICO_BYTES);
+    }
+    target
+}
+
+#[cfg(target_os = "windows")]
+fn notify_shell_assoc_changed() {
+    use windows::Win32::UI::Shell::{SHCNE_ASSOCCHANGED, SHCNF_IDLIST, SHChangeNotify};
+    unsafe {
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, None, None);
+    }
+}
+
+/// Refreshes the Windows Desktop right-click menu icon silently if the menu is already
+/// installed for this binary and still points to the old `{exe},0` or an older `.ico` hash.
+#[cfg(target_os = "windows")]
+pub fn refresh_menu_icon_if_registered() {
+    if crate::logger::should_skip_os() || !is_menu_pointing_to_self() {
+        return;
+    }
+    let expected_icon = format!("{},0", ensure_menu_icon_path().display());
+    let current_icon = read_reg_named_sz(true, MENU_SUBKEY, "Icon");
+    if !current_icon.eq_ignore_ascii_case(&expected_icon) {
+        let cfg = crate::config::AppConfig::load();
+        if let Err(e) = install_menu_hkcu(&cfg.menu_label) {
+            crate::logger::warn(&format!("Could not refresh context menu icon: {e}"));
+        }
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn refresh_menu_icon_if_registered() {}
+
+#[cfg(target_os = "windows")]
 pub fn install_menu_hkcu(label: &str) -> Result<()> {
     use windows::Win32::System::Registry::{
         HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, RegCloseKey, RegCreateKeyExW,
@@ -243,7 +300,8 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
         label.trim()
     };
     let exe = exe_path_str();
-    let icon = format!("{exe},0");
+    let ico_path = ensure_menu_icon_path();
+    let icon = format!("{},0", ico_path.display());
 
     // Clean old flat command subkey if migrating from v1.0/v1.1.
     let _ = Command::new("reg.exe")
@@ -274,12 +332,14 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
 
     // Parent cascading submenu key
     let hroot = create_key(MENU_SUBKEY)?;
-    unsafe {
-        set_reg_sz(hroot, Some("MUIVerb"), root_label);
-        set_reg_sz(hroot, Some("Icon"), &icon);
-        set_reg_sz(hroot, Some("SubCommands"), "");
+    let root_res = unsafe {
+        let r = set_reg_sz(hroot, Some("MUIVerb"), root_label)
+            .and_then(|_| set_reg_sz(hroot, Some("Icon"), &icon))
+            .and_then(|_| set_reg_sz(hroot, Some("SubCommands"), ""));
         let _ = RegCloseKey(hroot);
-    }
+        r
+    };
+    root_res?;
 
     let items: [(&str, &str, String, bool); 6] = [
         ("01_new", s.new_wallpaper, format!("\"{exe}\" --next --force"), false),
@@ -293,9 +353,9 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
     for (key, verb, cmd, sep_before) in items {
         let item_sub = format!(r"{MENU_SUBKEY}\shell\{key}");
         let hitem = create_key(&item_sub)?;
-        unsafe {
-            set_reg_sz(hitem, Some("MUIVerb"), verb);
-            if sep_before {
+        let item_res = unsafe {
+            let mut r = set_reg_sz(hitem, Some("MUIVerb"), verb);
+            if r.is_ok() && sep_before {
                 let ecf_sep: u32 = 0x20; // ECF_SEPARATORBEFORE
                 let _ = windows::Win32::System::Registry::RegSetValueExW(
                     hitem,
@@ -305,21 +365,26 @@ pub fn install_menu_hkcu(label: &str) -> Result<()> {
                     Some(&ecf_sep.to_le_bytes()),
                 );
             }
-            if key == "06_open" {
-                set_reg_sz(hitem, Some("Icon"), &icon);
+            if r.is_ok() && key == "06_open" {
+                r = set_reg_sz(hitem, Some("Icon"), &icon);
             }
             let _ = RegCloseKey(hitem);
-        }
+            r
+        };
+        item_res?;
 
         let cmd_sub = format!(r"{item_sub}\command");
         let hcmd = create_key(&cmd_sub)?;
-        unsafe {
-            set_reg_sz(hcmd, None, &cmd);
+        let cmd_res = unsafe {
+            let r = set_reg_sz(hcmd, None, &cmd);
             let _ = RegCloseKey(hcmd);
-        }
+            r
+        };
+        cmd_res?;
     }
 
     let _ = cleanup_legacy_non_elevated();
+    notify_shell_assoc_changed();
     Ok(())
 }
 
@@ -338,11 +403,18 @@ pub fn remove_menu_hkcu() -> Result<()> {
         .args(["delete", &format!(r"HKCU\{MENU_SUBKEY}"), "/f"])
         .creation_flags(0x0800_0000)
         .status();
+    notify_shell_assoc_changed();
     Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
 pub fn remove_menu_hkcu() -> Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(data_dir) = dirs::data_dir() {
+            let _ = std::fs::remove_file(data_dir.join("applications/backpaint.desktop"));
+        }
+    }
     Ok(())
 }
 
@@ -354,15 +426,18 @@ pub fn cleanup_legacy_elevated() -> Result<String> {
         return Ok("Không còn mục cũ nào cần dọn dẹp.".to_string());
     }
 
-    let mut commands = Vec::new();
+    let mut commands = vec!["set rc=0".to_string()];
     for key in &hklm_keys {
         commands.push(format!(
-            r#"reg.exe delete "HKLM\SOFTWARE\Classes\DesktopBackground\Shell\{key}" /f"#
+            r#"reg.exe delete "HKLM\SOFTWARE\Classes\DesktopBackground\Shell\{key}" /f || set rc=1"#
         ));
     }
     for task in &tasks {
-        commands.push(format!(r#"schtasks.exe /Delete /TN "{task}" /F"#));
+        commands.push(format!(
+            r#"schtasks.exe /Delete /TN "{task}" /F || set rc=1"#
+        ));
     }
+    commands.push("exit /b %rc%".to_string());
 
     let joined = commands.join(" & ");
     let args = format!("/C {joined}");
@@ -389,12 +464,13 @@ pub fn parse_run_command(raw: &str) -> (String, String) {
     if trimmed.is_empty() {
         return (String::new(), String::new());
     }
-    if let Some(after_open) = trimmed.strip_prefix('"')
-        && let Some(end_quote) = after_open.find('"')
-    {
-        let cmd = after_open[..end_quote].to_string();
-        let args = after_open[end_quote + 1..].trim().to_string();
-        return (cmd, args);
+    if let Some(after_open) = trimmed.strip_prefix('"') {
+        if let Some(end_quote) = after_open.find('"') {
+            let cmd = after_open[..end_quote].to_string();
+            let args = after_open[end_quote + 1..].trim().to_string();
+            return (cmd, args);
+        }
+        return (after_open.to_string(), String::new());
     }
     match trimmed.split_once(char::is_whitespace) {
         Some((cmd, args)) => (cmd.to_string(), args.trim().to_string()),
@@ -538,12 +614,37 @@ pub fn get_task_info() -> TaskInfo {
     {
         let xml = std::fs::read_to_string(&p).unwrap_or_default();
         info.exists = true;
-        info.command = exe_path_str();
-        info.arguments = if xml.contains("--next") {
-            "--next".to_string()
-        } else {
-            String::new()
-        };
+        // Parse first <string> inside ProgramArguments array.
+        if let Some(pa_idx) = xml.find("<key>ProgramArguments</key>") {
+            let rest = &xml[pa_idx..];
+            if let Some(arr_start) = rest.find("<array>") {
+                let arr = &rest[arr_start + 7..];
+                let arr_end = arr.find("</array>").unwrap_or(arr.len());
+                let slice = &arr[..arr_end];
+                let mut strings = Vec::new();
+                let mut cur = slice;
+                while let Some(s) = cur.find("<string>") {
+                    let after = &cur[s + 8..];
+                    if let Some(e) = after.find("</string>") {
+                        strings.push(after[..e].trim().to_string());
+                        cur = &after[e + 9..];
+                    } else {
+                        break;
+                    }
+                }
+                if let Some(first) = strings.first() {
+                    info.command = first
+                        .replace("&amp;", "&")
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&quot;", "\"")
+                        .replace("&apos;", "'");
+                }
+                if strings.len() > 1 {
+                    info.arguments = strings[1..].join(" ");
+                }
+            }
+        }
     }
     info
 }
@@ -554,11 +655,22 @@ fn linux_autostart_path() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn escape_desktop_exec(exe: &str) -> String {
+    let clean = exe.replace(['\r', '\n'], "");
+    clean
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`")
+        .replace('%', "%%")
+}
+
+#[cfg(target_os = "linux")]
 fn install_linux_desktop_entry() {
     if let Some(data_dir) = dirs::data_dir() {
         let apps = data_dir.join("applications");
         let _ = std::fs::create_dir_all(&apps);
-        let exe = exe_path_str();
+        let exe = escape_desktop_exec(&exe_path_str());
         let entry = format!(
             "[Desktop Entry]\nType=Application\nName=Back Pain't\nComment=Lightweight wallpaper manager & spine savior\nExec=\"{exe}\"\nIcon=backpaint\nCategories=Utility;Graphics;\nTerminal=false\n"
         );
@@ -574,12 +686,18 @@ pub fn get_task_info() -> TaskInfo {
     {
         let content = std::fs::read_to_string(&p).unwrap_or_default();
         info.exists = true;
-        info.command = exe_path_str();
-        info.arguments = if content.contains("--next") {
-            "--next".to_string()
-        } else {
-            String::new()
-        };
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some(val) = trimmed.strip_prefix("Exec=") {
+                let (cmd, args) = parse_run_command(val);
+                info.command = cmd;
+                info.arguments = args;
+                break;
+            }
+        }
     }
     info
 }
@@ -671,7 +789,8 @@ pub fn install_or_update_task(interval_minutes: i32, _logon_delay_seconds: i32) 
     }
     let exe = xml_escape(&exe_path_str());
     let interval_xml = if interval_minutes > 0 {
-        format!("  <key>StartInterval</key>\n  <integer>{}</integer>\n", interval_minutes * 60)
+        let secs = (interval_minutes as i64).saturating_mul(60);
+        format!("  <key>StartInterval</key>\n  <integer>{secs}</integer>\n")
     } else {
         String::new()
     };
@@ -680,14 +799,26 @@ pub fn install_or_update_task(interval_minutes: i32, _logon_delay_seconds: i32) 
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
 <plist version=\"1.0\">\n<dict>\n\
   <key>Label</key><string>com.backpaint.app</string>\n\
-  <key>ProgramArguments</key>\n  <array>\n    <string>{exe}</string>\n    <string>--next</string>\n  </array>\n\
-  <key>RunAtLoad</key><true/>\n\
+  <key>ProgramArguments</key>\n  <array>\n    <string>{exe}</string>\n    <string>--next</string>\n  </array>\n  <key>RunAtLoad</key><true/>\n\
 {interval_xml}</dict>\n</plist>\n"
     );
-    std::fs::write(&path, plist)?;
+    let path_str = path.to_string_lossy().to_string();
+    // Unload first so updated interval or binary path takes effect immediately.
     let _ = Command::new("launchctl")
-        .args(["load", "-w", &path.to_string_lossy()])
+        .args(["unload", "-w", &path_str])
         .output();
+    std::fs::write(&path, plist)?;
+    let load_out = Command::new("launchctl")
+        .args(["load", "-w", &path_str])
+        .output();
+    if let Ok(o) = load_out
+        && !o.status.success()
+    {
+        crate::logger::warn(&format!(
+            "launchctl load failed: {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        ));
+    }
     Ok("LaunchAgent installed".to_string())
 }
 
@@ -697,7 +828,7 @@ pub fn install_or_update_task(_interval_minutes: i32, _logon_delay_seconds: i32)
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let exe = exe_path_str();
+    let exe = escape_desktop_exec(&exe_path_str());
     let desktop = format!(
         "[Desktop Entry]\nType=Application\nName=Back Pain't\nExec=\"{exe}\" --next\nHidden=false\nX-GNOME-Autostart-enabled=true\n"
     );
@@ -790,7 +921,11 @@ fn run_hidden_capture(file: &str, args: &[&str]) -> String {
 }
 
 #[cfg(target_os = "windows")]
-unsafe fn set_reg_sz(hkey: windows::Win32::System::Registry::HKEY, name: Option<&str>, val: &str) {
+unsafe fn set_reg_sz(
+    hkey: windows::Win32::System::Registry::HKEY,
+    name: Option<&str>,
+    val: &str,
+) -> Result<()> {
     use windows::Win32::System::Registry::{REG_SZ, RegSetValueExW};
     use windows::core::PCWSTR;
 
@@ -801,7 +936,9 @@ unsafe fn set_reg_sz(hkey: windows::Win32::System::Registry::HKEY, name: Option<
     };
     let val_w: Vec<u16> = val.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes = unsafe { std::slice::from_raw_parts(val_w.as_ptr() as *const u8, val_w.len() * 2) };
-    let _ = unsafe { RegSetValueExW(hkey, name_ptr, Some(0), REG_SZ, Some(bytes)) };
+    unsafe { RegSetValueExW(hkey, name_ptr, Some(0), REG_SZ, Some(bytes)) }
+        .ok()
+        .map_err(|e| anyhow!("Registry write failed ({}): {e}", name.unwrap_or("(default)")))
 }
 
 #[cfg(target_os = "windows")]
@@ -829,25 +966,44 @@ fn reg_key_exists(hkcu: bool, subkey: &str) -> bool {
 }
 
 #[cfg(target_os = "windows")]
-fn read_reg_default_sz(hkcu: bool, subkey: &str) -> String {
+fn read_reg_named_sz(hkcu: bool, subkey: &str, value_name: &str) -> String {
     use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, RegCloseKey, RegOpenKeyExW,
-        RegQueryValueExW,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_READ, REG_EXPAND_SZ, REG_SZ, REG_VALUE_TYPE,
+        RegCloseKey, RegOpenKeyExW, RegQueryValueExW,
     };
     use windows::core::PCWSTR;
 
     let root = if hkcu { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
     let sub_w: Vec<u16> = subkey.encode_utf16().chain(std::iter::once(0)).collect();
+    let name_w: Option<Vec<u16>> = if value_name.is_empty() {
+        None
+    } else {
+        Some(value_name.encode_utf16().chain(std::iter::once(0)).collect())
+    };
+    let name_ptr = match &name_w {
+        Some(v) => PCWSTR(v.as_ptr()),
+        None => PCWSTR::null(),
+    };
     unsafe {
         let mut hkey = Default::default();
         if RegOpenKeyExW(root, PCWSTR(sub_w.as_ptr()), Some(0), KEY_READ, &mut hkey).is_err() {
             return String::new();
         }
-        let mut buf = vec![0u16; 512];
+        let mut vtype = REG_VALUE_TYPE(0);
+        let mut needed_bytes = 0u32;
+        if RegQueryValueExW(hkey, name_ptr, None, Some(&mut vtype), None, Some(&mut needed_bytes))
+            .is_err()
+            || needed_bytes < 2
+            || (vtype != REG_SZ && vtype != REG_EXPAND_SZ)
+        {
+            let _ = RegCloseKey(hkey);
+            return String::new();
+        }
+        let mut buf = vec![0u16; (needed_bytes as usize).div_ceil(2)];
         let mut len = (buf.len() * 2) as u32;
         let ok = RegQueryValueExW(
             hkey,
-            PCWSTR::null(),
+            name_ptr,
             None,
             None,
             Some(buf.as_mut_ptr() as *mut u8),
@@ -859,9 +1015,15 @@ fn read_reg_default_sz(hkcu: bool, subkey: &str) -> String {
             return String::new();
         }
         let u16_len = (len as usize / 2).min(buf.len());
-        let s = String::from_utf16_lossy(&buf[..u16_len]);
-        s.trim_end_matches('\0').to_string()
+        String::from_utf16_lossy(&buf[..u16_len])
+            .trim_end_matches('\0')
+            .to_string()
     }
+}
+
+#[cfg(target_os = "windows")]
+fn read_reg_default_sz(hkcu: bool, subkey: &str) -> String {
+    read_reg_named_sz(hkcu, subkey, "")
 }
 
 #[cfg(not(target_os = "windows"))]

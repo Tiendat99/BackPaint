@@ -151,11 +151,11 @@ pub fn apply_next(cfg: &mut AppConfig, force: bool) -> ChangeResult {
                 if let Ok(extra) = fetch_from_source(mon_src, cfg, mon_res, &recent_keys) {
                     let out_path = logger::monitor_output_dir()
                         .join(format!("mon_{}.jpg", mon.index));
-                    if image_ops::process_and_save_atomic(
+                    if image_ops::process_and_save_atomic_with_tweaks(
                         &extra.bytes,
                         &extra.ext_hint,
                         &out_path,
-                        &cfg.effects,
+                        cfg,
                     )
                     .is_ok()
                     {
@@ -245,14 +245,22 @@ pub fn apply_previous(cfg: &AppConfig) -> ChangeResult {
     apply_existing_history_entry(cfg, &entry, &hist_path, "Đã quay lại")
 }
 
-pub fn apply_forward(cfg: &AppConfig) -> ChangeResult {
-    let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
-        return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+pub fn apply_forward(cfg: &mut AppConfig) -> ChangeResult {
+    let stepped = {
+        let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
+            return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        };
+        history::step_forward()
     };
-    let Some((entry, hist_path)) = history::step_forward() else {
-        return ChangeResult::err("Không còn ảnh tiếp theo trong lịch sử.");
-    };
-    apply_existing_history_entry(cfg, &entry, &hist_path, "Đã tiến tới")
+    if let Some((entry, hist_path)) = stepped {
+        let Some(_mutex) = ipc::ApplyMutex::try_acquire() else {
+            return ChangeResult::err("Đang có một tiến trình đổi hình nền khác chạy.");
+        };
+        apply_existing_history_entry(cfg, &entry, &hist_path, "Đã tiến tới")
+    } else {
+        // No next image in history yet — automatically fetch a fresh wallpaper.
+        apply_next(cfg, true)
+    }
 }
 
 pub fn apply_history_index(cfg: &AppConfig, index: usize) -> ChangeResult {

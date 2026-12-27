@@ -100,7 +100,10 @@ pub fn recent_keys(limit: usize) -> HashSet<String> {
 }
 
 pub fn entry_image_path(entry: &HistoryEntry) -> PathBuf {
-    logger::history_dir().join(&entry.file_name)
+    let safe_name = Path::new(&entry.file_name)
+        .file_name()
+        .unwrap_or_default();
+    logger::history_dir().join(safe_name)
 }
 
 pub fn record(

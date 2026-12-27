@@ -59,7 +59,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                 .gap_2()
                 .items_center()
                 .when(needs_query, |el| {
-                    el.child(div().flex_1().child(Input::new(&app.explore_query_input)))
+                    el.child(div().flex_1().min_w_0().child(Input::new(&app.explore_query_input)))
                 })
                 .child(
                     Button::new("explore_fetch")
@@ -148,6 +148,7 @@ pub fn render(app: &mut BackPaintApp, cx: &mut Context<BackPaintApp>) -> impl In
                                     Button::new(SharedString::from(format!("apply_{}", item.id)))
                                         .outline()
                                         .small()
+                                        .flex_shrink_0()
                                         .label(s.apply_wallpaper)
                                         .disabled(busy)
                                         .on_click(cx.listener(move |this, _, _, cx| {

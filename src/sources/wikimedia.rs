@@ -112,8 +112,9 @@ pub fn browse(query: &str) -> Result<Vec<BrowseItem>> {
             } else {
                 info.url.clone()
             };
+            let hash = crate::updater::sha256_hex(info.url.as_bytes());
             BrowseItem {
-                id: format!("wiki_{}", clean.chars().take(24).collect::<String>()),
+                id: format!("wiki_{}", &hash[..12]),
                 title: clean,
                 subtitle: res.clone(),
                 thumb_url: thumb,

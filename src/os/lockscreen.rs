@@ -18,12 +18,21 @@ pub fn try_set_lock_screen(image_path: &Path) -> Option<String> {
     let res = (|| -> windows::core::Result<()> {
         use windows::Storage::StorageFile;
         use windows::System::UserProfile::LockScreen;
-        use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+        use windows::Win32::System::Com::{
+            COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize,
+        };
         use windows::core::HSTRING;
 
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        struct ComGuard(bool);
+        impl Drop for ComGuard {
+            fn drop(&mut self) {
+                if self.0 {
+                    unsafe { CoUninitialize() };
+                }
+            }
         }
+
+        let _com = unsafe { ComGuard(CoInitializeEx(None, COINIT_MULTITHREADED).is_ok()) };
         let h_path = HSTRING::from(&path_str);
         let file = StorageFile::GetFileFromPathAsync(&h_path)?.join()?;
         LockScreen::SetImageFileAsync(&file)?.join()?;
@@ -43,11 +52,18 @@ pub fn try_set_lock_screen(image_path: &Path) -> Option<String> {
         return None;
     }
     let abs = std::fs::canonicalize(image_path).unwrap_or_else(|_| image_path.to_path_buf());
-    let uri = format!("file://{}", abs.to_string_lossy());
-    let _ = std::process::Command::new("gsettings")
+    let uri = crate::os::platform::path_to_file_uri(&abs);
+    match std::process::Command::new("gsettings")
         .args(["set", "org.gnome.desktop.screensaver", "picture-uri", &uri])
-        .output();
-    None
+        .output()
+    {
+        Ok(o) if o.status.success() => None,
+        Ok(o) => Some(format!(
+            "Lock Screen error (gsettings): {}",
+            String::from_utf8_lossy(&o.stderr).trim()
+        )),
+        Err(e) => Some(format!("Lock Screen error (gsettings): {e}")),
+    }
 }
 
 /// macOS login screen requires privileged system overrides; no-op cleanly.

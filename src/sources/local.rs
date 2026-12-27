@@ -33,10 +33,16 @@ fn collect(dir: &Path, recursive: bool, out: &mut Vec<PathBuf>) {
         return;
     };
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
         let path = entry.path();
-        if path.is_dir() && recursive {
+        if ft.is_dir() && recursive {
             collect(&path, true, out);
-        } else if is_supported_image(&path) {
+        } else if ft.is_file() && is_supported_image(&path) {
             out.push(path);
         }
     }
@@ -90,8 +96,10 @@ pub fn pick_and_read(
         }
     };
 
-    cfg.last_local_index = idx as i32;
-    let _ = cfg.save();
+    if !is_fallback {
+        cfg.last_local_index = idx as i32;
+        let _ = cfg.save();
+    }
 
     let path = &files[idx];
     let bytes = fs::read(path).with_context(|| format!("Không đọc được file: {}", path.display()))?;
