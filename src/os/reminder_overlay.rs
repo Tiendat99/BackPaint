@@ -1,4 +1,6 @@
-use crate::config::{APP_DISPLAY_NAME, AppConfig};
+use crate::config::AppConfig;
+#[cfg(not(target_os = "windows"))]
+use crate::config::APP_DISPLAY_NAME;
 use crate::i18n::{Lang, funny_reminders};
 use crate::logger;
 use crate::os::guards;

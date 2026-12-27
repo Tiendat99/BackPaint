@@ -544,10 +544,10 @@ fn write_hkcu_run_value(value: &str) -> Result<()> {
         )
         .ok()
         .map_err(|e| anyhow!("Cannot open HKCU Run key: {e}"))?;
-        set_reg_sz(hkey, Some("BackPaint"), value);
+        let res = set_reg_sz(hkey, Some("BackPaint"), value);
         let _ = RegCloseKey(hkey);
+        res
     }
-    Ok(())
 }
 
 #[cfg(target_os = "windows")]
