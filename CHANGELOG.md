@@ -4,6 +4,10 @@ All notable changes to **Back Pain't** (`BackPaint`) are documented here.
 
 ## [Unreleased]
 
+## [1.3.0-beta.1] - 2026-12-28
+
+> **Beta pre-release:** Binaries are currently unsigned on Windows/Linux and ad-hoc signed on macOS; `minisign` detached signatures (`.minisig`) are emitted only once `MINISIGN_SECRET_KEY` and `RELEASE_SIGNING_PUBKEY` are configured. See [docs/DISTRIBUTION.md](docs/DISTRIBUTION.md) for current distribution status.
+
 ### Added
 - **4 new languages (8 total)**: Added **한국어** (`ko`), **Français** (`fr`), **Español** (`es`), and **Deutsch** (`de`) with full UI, tray menu, context menu, and all 6 anti-back-pain reminder messages.
 - **Auto-fetch on Next**: Stepping forward (`→`, **Next**, `--forward`, or context menu) now automatically fetches and applies a fresh wallpaper when already at the end of history.

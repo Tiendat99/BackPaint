@@ -11,7 +11,11 @@ fn main() {
         res.set("InternalName", "BackPaint");
         res.set("OriginalFilename", "BackPaint.exe");
         let pkg_ver = env!("CARGO_PKG_VERSION");
-        let file_ver = format!("{pkg_ver}.0");
+        let core_ver = pkg_ver
+            .split(['-', '+'])
+            .next()
+            .unwrap_or(pkg_ver);
+        let file_ver = format!("{core_ver}.0");
         res.set("FileVersion", &file_ver);
         res.set("ProductVersion", &file_ver);
         // Note: gpui already embeds the Windows Common-Controls v6 / DPI manifest.
