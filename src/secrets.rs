@@ -13,6 +13,7 @@ use std::io;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 pub const SERVICE_NAME: &str = "BackPaint";
 pub const KEY_WALLHAVEN: &str = "wallhaven_api_key";
 pub const KEY_NASA: &str = "nasa_api_key";

@@ -16,27 +16,32 @@ pub use common::{
 #[cfg(target_os = "windows")]
 pub use windows::{
     cleanup_legacy_elevated, cleanup_legacy_non_elevated, delete_task, find_legacy_hkcu_menus,
-    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_menu_command_hklm,
-    get_task_info, install_menu_hkcu, install_or_update_task, refresh_menu_icon_if_registered,
-    remove_menu_hkcu,
+    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_task_info,
+    install_menu_hkcu, install_or_update_task, refresh_menu_icon_if_registered, remove_menu_hkcu,
 };
+#[cfg(target_os = "windows")]
+#[allow(unused_imports)]
+pub use windows::get_menu_command_hklm;
 
 #[cfg(target_os = "macos")]
 pub use macos::{
     cleanup_legacy_elevated, cleanup_legacy_non_elevated, delete_task, find_legacy_hkcu_menus,
-    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_menu_command_hklm,
-    get_task_info, install_menu_hkcu, install_or_update_task, refresh_menu_icon_if_registered,
-    remove_menu_hkcu,
+    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_task_info,
+    install_menu_hkcu, install_or_update_task, refresh_menu_icon_if_registered, remove_menu_hkcu,
 };
+#[cfg(target_os = "macos")]
+#[allow(unused_imports)]
+pub use macos::get_menu_command_hklm;
 
 #[cfg(target_os = "linux")]
-#[allow(unused_imports)]
 pub use linux::{
     cleanup_legacy_elevated, cleanup_legacy_non_elevated, delete_task, find_legacy_hkcu_menus,
-    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_menu_command_hklm,
-    get_task_info, install_menu_hkcu, install_or_update_task, parse_systemd_timer_and_service,
-    refresh_menu_icon_if_registered, remove_menu_hkcu,
+    find_legacy_hklm_menus, find_legacy_tasks, get_menu_command_hkcu, get_task_info,
+    install_menu_hkcu, install_or_update_task, refresh_menu_icon_if_registered, remove_menu_hkcu,
 };
+#[cfg(target_os = "linux")]
+#[allow(unused_imports)]
+pub use linux::{get_menu_command_hklm, parse_systemd_timer_and_service};
 
 pub fn is_menu_pointing_to_self() -> bool {
     let exe = exe_path_str();
